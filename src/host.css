@@ -1,0 +1,30 @@
+/* Minimal host rules on x.com; all Writer UI styles live inside Shadow DOM */
+html.x-writer-active,
+html.x-writer-active body {
+  overflow: hidden !important;
+  background: #0d0d0e !important;
+}
+
+#x-writer-host {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9000 !important;
+  display: block !important;
+  pointer-events: auto !important;
+}
+
+/* When Writer opens a native X modal (GIF, Schedule, Location, DM drawer),
+   let X's #layers stack render above the Writer overlay without losing the backdrop */
+html.x-writer-native-layer-open #layers {
+  position: relative !important;
+  z-index: 9100 !important;
+}
+
+/* Keep the subtle floating Return-to-Writer pill above standard X chrome */
+#x-writer-return-host {
+  position: fixed !important;
+  right: 20px !important;
+  bottom: 20px !important;
+  z-index: 9050 !important;
+  pointer-events: auto !important;
+}

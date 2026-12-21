@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "111",
+  "name": "Twitta",
+  "version": "1.0.0",
+  "description": "A calm, distraction-free writing front end for X with animated Studio Ghibli-inspired scenes, local drafts, and quick access to your posts.",
+  "permissions": ["storage"],
+  "action": {
+    "default_title": "Twitta",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "assets/icons/icon-16.png",
+      "48": "assets/icons/icon-48.png",
+      "128": "assets/icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "assets/icons/icon-16.png",
+    "48": "assets/icons/icon-48.png",
+    "128": "assets/icons/icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "js": ["src/page-bridge.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "css": ["src/host.css"],
+      "js": [
+        "src/storage.js",
+        "src/media-store.js",
+        "src/x-bridge.js",
+        "src/icons.js",
+        "src/ambient.js",
+        "src/ui.js",
+        "src/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "assets/wallpapers/*",
+        "src/writer.css"
+      ],
+      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "use_dynamic_url": true
+    }
+  ]
+}

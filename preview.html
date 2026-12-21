@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Twitta — Interactive Preview</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: #0c0c0d;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <div id="x-writer-host"></div>
+
+  <script src="src/storage.js"></script>
+  <script src="src/media-store.js"></script>
+  <script src="src/x-bridge.js"></script>
+  <script src="src/icons.js"></script>
+  <script src="src/ambient.js"></script>
+  <script src="src/ui.js"></script>
+  <script>
+    (async () => {
+      const storage = window.XWriterStorage;
+      const bridge = window.XWriterBridge;
+      const ui = window.XWriterUI;
+
+      const samplePosts = [
+        { id: '1900010', text: 'Quiet tools make writing feel easy again.', createdAt: '2026-12-20T22:14:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900010' },
+        { id: '1900009', text: 'Shipping a tiny distraction-free composer for X tonight.', createdAt: '2026-12-19T19:40:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900009' },
+        { id: '1900008', text: 'Rain against the window and a blank page is undefeated.', createdAt: '2026-12-18T18:10:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900008' },
+        { id: '1900007', text: 'Zero dependencies, zero API keys, just your browser.', createdAt: '2026-12-17T16:05:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900007' },
+        { id: '1900006', text: 'Working on painted scenes that breathe gently in the background.', createdAt: '2026-12-16T14:22:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900006' },
+        { id: '1900005', text: 'Winter morning coffee and a fresh notebook.', createdAt: '2026-12-15T09:15:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900005' },
+        { id: '1900004', text: 'Notes on keeping software small, fast, and calm.', createdAt: '2026-12-14T21:30:00Z', screenName: 'demo', url: 'https://x.com/demo/status/1900004' }
+      ];
+
+      let state = await storage.loadState();
+      if (!state.posts || state.posts.length === 0) {
+        state = await storage.saveState({ ...state, userHandle: 'demo', posts: samplePosts });
+      }
+      const customWallpaper = await storage.loadCustomWallpaper();
+
+      const cssRes = await fetch('src/writer.css');
+      const cssText = await cssRes.text();
+
+      ui.createWriterApp({
+        mountNode: document.getElementById('x-writer-host'),
+        cssText,
+        initialState: state,
+        initialCustomWallpaper: customWallpaper,
+        bridge,
+        onSaveCustomWallpaper: (dataUrl) => storage.saveCustomWallpaper(dataUrl),
+        onStateChange: async (nextState) => {
+          state = await storage.saveState(nextState);
+          return state;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
