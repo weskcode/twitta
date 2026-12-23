@@ -25,6 +25,17 @@
     { id: 'off', label: 'Off' }
   ];
 
+  const SOUND_OPTIONS = [
+    { id: 'off', label: 'Off' },
+    { id: 'rain', label: 'Rain' },
+    { id: 'fireplace', label: 'Fireplace' },
+    { id: 'room', label: 'Quiet room' }
+  ];
+
+  const SPRINT_OPTIONS = [15, 25];
+  const IS_MAC = /mac/i.test(navigator.platform || '');
+  const ZEN_SHORTCUT = IS_MAC ? '⌘.' : 'Ctrl+.';
+
   const COMPOSER_STYLES = [
     { id: 'frosted', label: 'Frosted' },
     { id: 'deep', label: 'Deep' },
@@ -63,6 +74,11 @@
     if (hour < 12) return "Good morning — what's on your mind?";
     if (hour < 17) return "Good afternoon — what's on your mind?";
     return "Good evening — what's on your mind?";
+  }
+
+  function formatCountdown(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
   }
 
   function escapeHtml(text) {
@@ -124,6 +140,9 @@
     });
   }
 
+  // Outlives the app: content.js rebuilds it on every return to Home
+  const session = { soundMuted: false, sprintStatus: 'idle', sprintEndsAt: 0 };
+
   function createWriterApp({
     mountNode,
     cssText,
@@ -159,6 +178,9 @@
     let poll = { enabled: false, choices: ['', ''], days: 1 };
     let toastTimer = null;
     let scratchTimer = null;
+    let isExportingCard = false;
+    let sprintTimer = null;
+    let shownSceneId = null;
 
     const shadow = mountNode.shadowRoot || mountNode.attachShadow({ mode: 'open' });
     shadow.innerHTML = '';
@@ -179,6 +201,8 @@
       window.XWriterAmbient && typeof window.XWriterAmbient.createAmbientController === 'function'
         ? window.XWriterAmbient.createAmbientController(ambientCanvas)
         : null;
+
+    const soundController = window.XWriterSound?.createSoundController() || null;
 
     // Persistent video element for looping MP4/WebM animated backgrounds
     const bgVideo = document.createElement('video');
@@ -254,13 +278,172 @@
       }, 400);
     }
 
+    function currentSceneId() {
+      return state.autoScene ? storage.resolveAutoScene() : state.wallpaperId || 'rainy-midnight';
+    }
+
+    // Swap the scene without a full render, so the caret never moves while the user types
+    function refreshAutoScene() {
+      const sceneId = currentSceneId();
+      if (!state.autoScene || sceneId === shownSceneId) return;
+      const stage = shadow.querySelector('[data-role="stage"]');
+      if (!stage) return;
+      stage.classList.replace(`scene-${shownSceneId}`, `scene-${sceneId}`);
+      shownSceneId = sceneId;
+      const label = shadow.querySelector('.footer-pill-label');
+      if (label) label.textContent = storage.DEFAULT_WALLPAPERS.find((w) => w.id === sceneId).name;
+      for (const card of shadow.querySelectorAll('.scene-card')) {
+        card.classList.toggle('is-selected', card.dataset.wallpaper === sceneId);
+      }
+      applyWallpaperBackground();
+      if (ambientController) {
+        ambientController.setConfig({ ambientMode: state.ambientMode || 'auto', wallpaperId: sceneId });
+      }
+    }
+
+    const autoSceneTimer = setInterval(refreshAutoScene, 30_000);
+
+    function focusComposer(selection) {
+      const input = shadow.querySelector('[data-role="composer-input"]');
+      if (!input) return;
+      input.focus();
+      const [start, end] = selection || [input.value.length, input.value.length];
+      input.setSelectionRange(start, end);
+    }
+
+    function composerSelection() {
+      const input = shadow.querySelector('[data-role="composer-input"]');
+      return input ? [input.selectionStart, input.selectionEnd] : null;
+    }
+
+    async function setZenMode(on) {
+      const selection = composerSelection();
+      closeOverlays();
+      const saving = commitState({ zenMode: on });
+      focusComposer(selection);
+      await saving;
+    }
+
+    function renderKeepingCaret() {
+      const selection = composerSelection();
+      render();
+      focusComposer(selection);
+    }
+
+    function sprintLength() {
+      return SPRINT_OPTIONS.includes(state.sprintMinutes) ? state.sprintMinutes : SPRINT_OPTIONS[0];
+    }
+
+    function stopSprint(status = 'idle') {
+      clearInterval(sprintTimer);
+      sprintTimer = null;
+      session.sprintStatus = status;
+    }
+
+    function tickSprint() {
+      const left = session.sprintEndsAt - Date.now();
+      if (left > 0) {
+        const label = shadow.querySelector('[data-role="sprint-label"]');
+        if (label) label.textContent = formatCountdown(left);
+        return;
+      }
+      stopSprint('done');
+      if (soundController) soundController.playChime();
+      const bar = shadow.querySelector('[data-role="zen-bar"]');
+      if (bar) bar.innerHTML = buildZenBarMarkup();
+    }
+
+    function startSprint() {
+      stopSprint('running');
+      session.sprintEndsAt = Date.now() + sprintLength() * 60_000;
+      sprintTimer = setInterval(tickSprint, 500);
+    }
+
+    function closeOverlays() {
+      const wasOpen =
+        sceneModalOpen || settingsModalOpen || activePostModal || brandMenuOpen || emojiOpen || audienceOpen;
+      sceneModalOpen = false;
+      settingsModalOpen = false;
+      activePostModal = null;
+      brandMenuOpen = false;
+      emojiOpen = false;
+      audienceOpen = false;
+      return Boolean(wasOpen);
+    }
+
+    function handleGlobalKey(event) {
+      if (event.isComposing) return false;
+      // While an X dialog is open, keys are meant for that dialog
+      if (document.documentElement.classList.contains('x-writer-native-layer-open')) return false;
+      if (event.key === '.' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        if (!event.repeat) setZenMode(!state.zenMode);
+        return true;
+      }
+      if (event.key === 'Escape') {
+        if (closeOverlays()) {
+          render();
+        } else if (state.zenMode) {
+          setZenMode(false);
+        }
+        return true;
+      }
+      return false;
+    }
+
+    function customImageUrl() {
+      if (customMedia && customMedia.kind === 'image' && customMedia.url) return customMedia.url;
+      return typeof customWallpaperUrl === 'string' && customWallpaperUrl.startsWith('data:image/')
+        ? customWallpaperUrl
+        : null;
+    }
+
+    async function exportQuoteCard(text, handle) {
+      if (isExportingCard) return;
+      if (!String(text || '').trim()) {
+        showToast('Write something first to make a quote card');
+        return;
+      }
+      isExportingCard = true;
+      try {
+        const sceneId = currentSceneId();
+        const preset = storage.DEFAULT_WALLPAPERS.find((w) => w.id === sceneId);
+        const isCustom = sceneId === 'custom';
+        const videoFrame = isCustom && bgVideo.src && bgVideo.readyState >= 2 ? bgVideo : null;
+        const wallpaperUrl = isCustom
+          ? customImageUrl()
+          : preset?.assetPath
+            ? storage.resolveAssetUrl(preset.assetPath)
+            : null;
+        const theme = storage.DEFAULT_THEMES.find((t) => t.id === state.themeId);
+        const { blob, truncated, backgroundMissing } = await window.XWriterQuoteCard.renderQuoteCard({
+          text,
+          handle,
+          wallpaperUrl,
+          videoFrame,
+          isLightTheme: theme?.mode === 'light',
+          fontFamily: state.fontFamily || 'editorial'
+        });
+        window.XWriterQuoteCard.downloadBlob(blob);
+        const noScene = backgroundMissing || (isCustom && !videoFrame && !wallpaperUrl);
+        showToast(
+          `Quote card saved${noScene ? ' without the scene' : ''}${truncated ? '. Long text was shortened' : ''}`
+        );
+      } catch (err) {
+        showToast(err?.message || 'Could not save the quote card', true);
+      } finally {
+        isExportingCard = false;
+      }
+    }
+
     function applyWallpaperBackground() {
       const bgEl = shadow.querySelector('[data-role="wallpaper-bg"]');
       const stageEl = shadow.querySelector('[data-role="stage"]');
       if (!bgEl || !stageEl) return;
 
+      const sceneId = currentSceneId();
       const usingCustomVideo =
-        state.wallpaperId === 'custom' && customMedia && customMedia.kind === 'video' && customMedia.url;
+        sceneId === 'custom' && customMedia && customMedia.kind === 'video' && customMedia.url;
 
       if (usingCustomVideo) {
         bgEl.style.backgroundImage = 'none';
@@ -281,13 +464,7 @@
         bgVideo.load();
       }
 
-      const customImgUrl =
-        state.wallpaperId === 'custom'
-          ? (customMedia && customMedia.kind === 'image' && customMedia.url) ||
-            (typeof customWallpaperUrl === 'string' && customWallpaperUrl.startsWith('data:image/')
-              ? customWallpaperUrl
-              : null)
-          : null;
+      const customImgUrl = sceneId === 'custom' ? customImageUrl() : null;
 
       if (customImgUrl) {
         bgEl.style.backgroundImage = `url("${customImgUrl.replace(/"/g, '\\"')}")`;
@@ -295,8 +472,7 @@
       }
 
       const preset =
-        storage.DEFAULT_WALLPAPERS.find((w) => w.id === state.wallpaperId) ||
-        storage.DEFAULT_WALLPAPERS[0];
+        storage.DEFAULT_WALLPAPERS.find((w) => w.id === sceneId) || storage.DEFAULT_WALLPAPERS[0];
       if (preset.type === 'asset' && preset.assetPath) {
         const resolvedUrl = storage.resolveAssetUrl(preset.assetPath).replace(/"/g, '\\"');
         bgEl.style.backgroundImage = `url("${resolvedUrl}"), ${preset.fallbackGradient}`;
@@ -481,7 +657,8 @@
     function autoResizeTextarea(el) {
       if (!el) return;
       el.style.height = 'auto';
-      el.style.height = Math.min(Math.max(el.scrollHeight, 60), 260) + 'px';
+      const maxHeight = state.zenMode ? Math.max(260, Math.round(window.innerHeight * 0.6)) : 260;
+      el.style.height = Math.min(Math.max(el.scrollHeight, 60), maxHeight) + 'px';
     }
 
     function insertAtCursor(snippet) {
@@ -584,7 +761,47 @@
       if (clearBtn) clearBtn.hidden = !searchQuery;
     }
 
+    function buildSoundButton(className) {
+      if ((state.soundMode || 'off') === 'off') return '';
+      const label = session.soundMuted ? 'Unmute soundscape' : 'Mute soundscape';
+      return `<button type="button" class="${className}" data-action="toggle-mute" aria-label="${label}" title="${label}">
+          ${session.soundMuted ? icons.soundOff : icons.sound}
+        </button>`;
+    }
+
+    function buildZenBarMarkup() {
+      const minutes = sprintLength();
+      const sprintMarkup =
+        session.sprintStatus === 'running'
+          ? `<button type="button" class="zen-btn is-running" data-action="stop-sprint" aria-label="Stop sprint" title="Stop sprint">
+              ${icons.timer}<span data-role="sprint-label">${formatCountdown(session.sprintEndsAt - Date.now())}</span>
+            </button>`
+          : session.sprintStatus === 'done'
+            ? `<button type="button" class="zen-btn is-running" data-action="stop-sprint" title="Clear timer">
+                ${icons.check}<span role="status">Sprint done</span>
+              </button>`
+            : `${SPRINT_OPTIONS.map(
+                (opt) => `<button type="button" class="zen-btn ${minutes === opt ? 'is-active' : ''}" data-action="select-sprint" data-minutes="${opt}" aria-pressed="${minutes === opt}">${opt}m</button>`
+              ).join('')}
+              <button type="button" class="zen-btn" data-action="start-sprint" title="Start a ${minutes}-minute writing sprint">
+                ${icons.timer}<span>Start sprint</span>
+              </button>`;
+      return `${sprintMarkup}
+        ${state.zenMode ? buildSoundButton('zen-btn') : ''}
+        ${
+          state.zenMode
+            ? `<button type="button" class="zen-btn" data-action="toggle-zen" title="Exit Zen mode (${ZEN_SHORTCUT} or Esc)">
+                ${icons.close}<span>Exit Zen</span>
+              </button>`
+            : ''
+        }`;
+    }
+
     function render() {
+      const sceneId = currentSceneId();
+      shownSceneId = sceneId;
+      const soundMode = state.soundMode || 'off';
+      const safeVolume = Math.min(0.85, Math.max(0.05, Number(state.soundVolume) || 0.35));
       const activeAudience = AUDIENCE_OPTIONS.find((opt) => opt.id === audience);
       const themeId = state.themeId || 'midnight';
       const fontFamily = state.fontFamily || 'editorial';
@@ -594,10 +811,9 @@
       const safeDim = Math.min(0.72, Math.max(0, Number(state.wallpaperDim) || 0));
       const safeBlur = Math.min(14, Math.max(0, Number(state.wallpaperBlur) || 0));
       const activeScene =
-        storage.DEFAULT_WALLPAPERS.find((w) => w.id === state.wallpaperId) ||
-        storage.DEFAULT_WALLPAPERS[0];
+        storage.DEFAULT_WALLPAPERS.find((w) => w.id === sceneId) || storage.DEFAULT_WALLPAPERS[0];
       const activeSceneLabel =
-        state.wallpaperId === 'custom' && state.customWallpaperName
+        sceneId === 'custom' && state.customWallpaperName
           ? state.customWallpaperName
           : activeScene.name;
       const activeHeading = state.dynamicGreeting
@@ -618,6 +834,7 @@
       root.className = [
         'app',
         state.sidebarCollapsed ? 'is-collapsed' : '',
+        state.zenMode ? 'is-zen' : '',
         `font-${fontFamily}`,
         `size-${fontSize}`
       ]
@@ -699,6 +916,10 @@
               <span>${state.mode === 'standard' ? icons.check : ''}</span>
             </button>
             <div class="menu-divider"></div>
+            <button type="button" class="menu-item" data-action="toggle-zen" role="menuitem">
+              <span class="menu-item-left">${icons.zen} Zen mode</span>
+              <span class="menu-shortcut">${ZEN_SHORTCUT}</span>
+            </button>
             <button type="button" class="menu-item" data-action="open-scenes" role="menuitem">
               <span class="menu-item-left">${icons.scene} Themes &amp; scenes</span>
             </button>
@@ -762,7 +983,7 @@
                   (wp) => `
                     <button
                       type="button"
-                      class="scene-card ${state.wallpaperId === wp.id ? 'is-selected' : ''}"
+                      class="scene-card ${sceneId === wp.id ? 'is-selected' : ''}"
                       data-action="select-wallpaper"
                       data-wallpaper="${escapeHtml(wp.id)}"
                       data-scene-thumb="${escapeHtml(wp.id)}"
@@ -771,6 +992,51 @@
                     </button>`
                 ).join('')}
               </div>
+              <div class="control-row">
+                <span>Follow time of day</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked="${Boolean(state.autoScene)}"
+                  aria-label="Follow time of day"
+                  title="Sunlit Study by day, Rainy Veranda at dusk, Rainy Midnight at night"
+                  class="toggle-btn ${state.autoScene ? 'is-on' : ''}"
+                  data-action="toggle-auto-scene"
+                ></button>
+              </div>
+              <div class="control-row">
+                <span>Soundscape</span>
+                <div class="segmented">
+                  ${SOUND_OPTIONS.map(
+                    (opt) => `
+                    <button
+                      type="button"
+                      class="seg-btn ${soundMode === opt.id ? 'is-active' : ''}"
+                      data-action="select-sound"
+                      data-sound="${opt.id}"
+                    >${opt.label}</button>`
+                  ).join('')}
+                </div>
+              </div>
+              ${
+                soundMode === 'off'
+                  ? ''
+                  : `<div class="slider-col">
+                      <div class="slider-head">
+                        <label for="xw-volume-slider">Volume</label>
+                        <span data-role="volume-val">${Math.round((safeVolume / 0.85) * 100)}%</span>
+                      </div>
+                      <input
+                        id="xw-volume-slider"
+                        type="range"
+                        min="0.05"
+                        max="0.85"
+                        step="0.05"
+                        value="${safeVolume}"
+                        data-role="volume-slider"
+                      />
+                    </div>`
+              }
               <div class="control-row">
                 <span>Ambient effect</span>
                 <div class="segmented">
@@ -830,13 +1096,13 @@
               </div>
               <div class="upload-row">
                 <span class="post-reader-meta">${
-                  state.wallpaperId === 'custom' && state.customWallpaperName
+                  sceneId === 'custom' && state.customWallpaperName
                     ? `Custom${state.customWallpaperKind === 'video' ? ' video' : ''}: ${escapeHtml(state.customWallpaperName)}`
                     : 'Upload PNG, JPG, animated GIF/WebP, or looping MP4/WebM'
                 }</span>
                 <div class="upload-actions">
                   ${
-                    state.wallpaperId === 'custom'
+                    sceneId === 'custom'
                       ? `<button type="button" class="secondary-btn" data-action="clear-custom-wallpaper">Remove</button>`
                       : ''
                   }
@@ -1030,6 +1296,7 @@
               <div class="post-reader-body">${escapeHtml(activePostModal.text)}</div>
               <div class="post-reader-meta">${escapeHtml(formatRelativeDate(activePostModal.createdAt))}</div>
               <div class="modal-actions">
+                <button type="button" class="secondary-btn" data-action="export-post-card">${icons.quoteCard} Quote card</button>
                 <button type="button" class="secondary-btn" data-action="reuse-post">Edit as new draft</button>
                 <button type="button" class="secondary-btn" data-action="open-post-url">
                   Open on X ${icons.external}
@@ -1118,6 +1385,10 @@
               <span class="footer-dot"></span>
               <span class="footer-pill-label">${escapeHtml(activeSceneLabel)}</span>
             </button>
+            ${buildSoundButton('icon-btn')}
+            <button type="button" class="icon-btn" data-action="toggle-zen" aria-label="Zen mode" title="Zen mode (${ZEN_SHORTCUT})">
+              ${icons.zen}
+            </button>
             <button type="button" class="icon-btn" data-action="open-settings" aria-label="Customize Twitta" title="Customize">
               ${icons.sliders}
             </button>
@@ -1126,7 +1397,7 @@
 
         <main class="stage-frame">
           <div
-            class="stage ${state.sceneMotion !== false ? 'has-motion' : ''} scene-${escapeHtml(state.wallpaperId || 'rainy-midnight')}"
+            class="stage ${state.sceneMotion !== false ? 'has-motion' : ''} scene-${escapeHtml(sceneId)}"
             data-role="stage"
             style="--dim: ${safeDim}; --blur: ${safeBlur}px"
           >
@@ -1142,6 +1413,12 @@
                       <span>Twitta</span>
                     </button>
                   </div>`
+                : ''
+            }
+
+            ${
+              state.zenMode || session.sprintStatus !== 'idle'
+                ? `<div class="zen-bar" data-role="zen-bar">${buildZenBarMarkup()}</div>`
                 : ''
             }
 
@@ -1192,6 +1469,9 @@
                     <button type="button" class="tool-btn ${audience !== 'everyone' || audienceOpen ? 'is-active' : ''}" data-action="toggle-audience" aria-label="Who can reply" title="Reply audience">
                       ${icons.flag}
                     </button>
+                    <button type="button" class="tool-btn" data-action="export-card" aria-label="Save as quote card" title="Save as quote card (PNG)">
+                      ${icons.quoteCard}
+                    </button>
                   </div>
 
                   <div class="submit-row">
@@ -1238,8 +1518,11 @@
       if (ambientController) {
         ambientController.setConfig({
           ambientMode: state.ambientMode || 'auto',
-          wallpaperId: state.wallpaperId || 'rainy-midnight'
+          wallpaperId: sceneId
         });
+      }
+      if (soundController) {
+        soundController.setConfig({ soundMode, soundVolume: safeVolume, soundMuted: session.soundMuted });
       }
 
       if (sceneModalOpen) {
@@ -1272,19 +1555,17 @@
     shadow.addEventListener('keyup', stopKeyLeak);
 
     const onWindowKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        if (sceneModalOpen || settingsModalOpen || activePostModal || brandMenuOpen || emojiOpen || audienceOpen) {
-          sceneModalOpen = false;
-          settingsModalOpen = false;
-          activePostModal = null;
-          brandMenuOpen = false;
-          emojiOpen = false;
-          audienceOpen = false;
-          render();
-        }
-      }
+      if (soundController) soundController.resume();
+      // x-bridge.js sends its own untrusted Escape to X while posting
+      if (event.isTrusted && !event.defaultPrevented) handleGlobalKey(event);
     };
     window.addEventListener('keydown', onWindowKeyDown);
+
+    // Browsers hold audio until the first gesture on the page
+    const onWindowPointerDown = () => {
+      if (soundController) soundController.resume();
+    };
+    window.addEventListener('pointerdown', onWindowPointerDown, true);
 
     shadow.addEventListener('click', async (event) => {
       const target = event.target.closest('[data-action]');
@@ -1338,6 +1619,41 @@
           break;
         case 'toggle-scene-motion':
           await commitState({ sceneMotion: state.sceneMotion === false });
+          break;
+        case 'toggle-auto-scene':
+          await commitState({ autoScene: !state.autoScene });
+          break;
+        case 'select-sound':
+          session.soundMuted = false;
+          await commitState({ soundMode: target.dataset.sound || 'off' });
+          break;
+        case 'toggle-mute':
+          session.soundMuted = !session.soundMuted;
+          renderKeepingCaret();
+          break;
+        case 'toggle-zen':
+          await setZenMode(!state.zenMode);
+          break;
+        case 'select-sprint': {
+          const selection = composerSelection();
+          const saving = commitState({ sprintMinutes: Number(target.dataset.minutes) });
+          focusComposer(selection);
+          await saving;
+          break;
+        }
+        case 'start-sprint':
+          startSprint();
+          renderKeepingCaret();
+          break;
+        case 'stop-sprint':
+          stopSprint();
+          renderKeepingCaret();
+          break;
+        case 'export-card':
+          await exportQuoteCard(composerText, state.userHandle);
+          break;
+        case 'export-post-card':
+          if (activePostModal) await exportQuoteCard(activePostModal.text, activePostModal.screenName);
           break;
         case 'select-font-family':
           await commitState({ fontFamily: target.dataset.font || 'sans' });
@@ -1395,6 +1711,10 @@
             brandIcon: storage.DEFAULT_STATE.brandIcon,
             brandEmoji: storage.DEFAULT_STATE.brandEmoji,
             wallpaperId: 'rainy-midnight',
+            autoScene: storage.DEFAULT_STATE.autoScene,
+            soundMode: storage.DEFAULT_STATE.soundMode,
+            soundVolume: storage.DEFAULT_STATE.soundVolume,
+            sprintMinutes: storage.DEFAULT_STATE.sprintMinutes,
             wallpaperDim: storage.DEFAULT_STATE.wallpaperDim,
             wallpaperBlur: storage.DEFAULT_STATE.wallpaperBlur,
             ambientMode: storage.DEFAULT_STATE.ambientMode,
@@ -1565,7 +1885,7 @@
           break;
         }
         case 'select-wallpaper':
-          await commitState({ wallpaperId: target.dataset.wallpaper });
+          await commitState({ wallpaperId: target.dataset.wallpaper, autoScene: false });
           break;
         case 'trigger-wallpaper-upload':
           shadow.querySelector('[data-role="wallpaper-file"]')?.click();
@@ -1615,6 +1935,14 @@
         if (stage) stage.style.setProperty('--blur', `${blur}px`);
         const blurVal = shadow.querySelector('[data-role="blur-val"]');
         if (blurVal) blurVal.textContent = `${blur}px`;
+      } else if (role === 'volume-slider') {
+        const volume = Number(target.value);
+        state = { ...state, soundVolume: volume };
+        if (soundController) {
+          soundController.setConfig({ soundMode: state.soundMode, soundVolume: volume, soundMuted: session.soundMuted });
+        }
+        const volumeVal = shadow.querySelector('[data-role="volume-val"]');
+        if (volumeVal) volumeVal.textContent = `${Math.round((volume / 0.85) * 100)}%`;
       } else if (role === 'heading-input') {
         state = { ...state, promptHeading: target.value };
         const heading = shadow.querySelector('.composer-heading');
@@ -1634,6 +1962,8 @@
       } else if (role === 'blur-slider') {
         const blur = Number(target.value);
         await commitState({ wallpaperBlur: blur }, { rerender: false });
+      } else if (role === 'volume-slider') {
+        await commitState({ soundVolume: Number(target.value) }, { rerender: false });
       } else if (role === 'heading-input') {
         await commitState({ promptHeading: target.value });
       } else if (role === 'brand-emoji-input') {
@@ -1661,6 +1991,7 @@
             replaceCustomMedia(savedMedia);
             const ok = await commitState({
               wallpaperId: 'custom',
+              autoScene: false,
               customWallpaperName: file.name,
               customWallpaperKind: savedMedia.kind
             });
@@ -1675,6 +2006,7 @@
             replaceCustomMedia({ url: objectUrl, kind: record.kind, isObjectUrl: true });
             const ok = await commitState({
               wallpaperId: 'custom',
+              autoScene: false,
               customWallpaperName: record.name,
               customWallpaperKind: record.kind
             });
@@ -1693,6 +2025,7 @@
             customWallpaperUrl = compressed;
             const ok = await commitState({
               wallpaperId: 'custom',
+              autoScene: false,
               customWallpaperName: file.name,
               customWallpaperKind: 'image'
             });
@@ -1705,6 +2038,8 @@
     });
 
     function handleKeyDown(event) {
+      if (soundController) soundController.resume();
+      if (handleGlobalKey(event)) return;
       const origin =
         (typeof event.composedPath === 'function' ? event.composedPath()[0] : null) ||
         event.target;
@@ -1720,20 +2055,15 @@
         if (searchQuery.trim()) {
           bridge.searchOnX(searchQuery);
         }
-      } else if (event.key === 'Escape') {
-        if (sceneModalOpen || settingsModalOpen || activePostModal || brandMenuOpen || emojiOpen || audienceOpen) {
-          sceneModalOpen = false;
-          settingsModalOpen = false;
-          activePostModal = null;
-          brandMenuOpen = false;
-          emojiOpen = false;
-          audienceOpen = false;
-          render();
-        }
       }
     }
 
     shadow.addEventListener('keydown', handleKeyDown);
+
+    if (session.sprintStatus === 'running') {
+      if (session.sprintEndsAt > Date.now()) sprintTimer = setInterval(tickSprint, 500);
+      else session.sprintStatus = 'done';
+    }
 
     render();
 
@@ -1755,7 +2085,10 @@
           scratchTimer = null;
           Promise.resolve(onStateChange({ ...state, composerScratch: composerText })).catch(() => {});
         }
+        clearInterval(autoSceneTimer);
+        clearInterval(sprintTimer);
         if (ambientController) ambientController.destroy();
+        if (soundController) soundController.destroy();
         document.removeEventListener('visibilitychange', syncVideoPlayback);
         if (bgVideo.src) {
           bgVideo.pause();
@@ -1765,6 +2098,7 @@
         clearAttachedFiles();
         clearTimeout(toastTimer);
         window.removeEventListener('keydown', onWindowKeyDown);
+        window.removeEventListener('pointerdown', onWindowPointerDown, true);
         shadow.innerHTML = '';
       }
     };

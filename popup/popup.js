@@ -38,9 +38,10 @@
       )
       .join('');
 
+    const currentScene = state.autoScene ? storage.resolveAutoScene() : state.wallpaperId;
     sceneList.innerHTML = storage.DEFAULT_WALLPAPERS.map(
       (wp) =>
-        `<button type="button" class="scene-btn ${state.wallpaperId === wp.id ? 'is-active' : ''}" data-wallpaper="${wp.id}">${wp.name}</button>`
+        `<button type="button" class="scene-btn ${currentScene === wp.id ? 'is-active' : ''}" data-wallpaper="${wp.id}">${wp.name}</button>`
     ).join('');
 
     const currentAmbient = state.ambientMode || 'auto';
@@ -70,7 +71,7 @@
   sceneList.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-wallpaper]');
     if (!btn) return;
-    patchState({ wallpaperId: btn.dataset.wallpaper });
+    patchState({ wallpaperId: btn.dataset.wallpaper, autoScene: false });
   });
 
   ambientRow.addEventListener('click', (event) => {

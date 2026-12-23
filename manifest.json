@@ -35,6 +35,8 @@
         "src/x-bridge.js",
         "src/icons.js",
         "src/ambient.js",
+        "src/sound.js",
+        "src/quote-card.js",
         "src/ui.js",
         "src/content.js"
       ],
