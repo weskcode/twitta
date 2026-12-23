@@ -303,9 +303,285 @@ function runScriptInSandbox(relPath, sandbox) {
 }
 
 // 5. Syntax-check every JS file
-for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js', 'src/x-bridge.js', 'src/icons.js', 'src/ambient.js', 'src/ui.js', 'src/content.js', 'popup/popup.js']) {
+for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js', 'src/x-bridge.js', 'src/icons.js', 'src/ambient.js', 'src/sound.js', 'src/quote-card.js', 'src/ui.js', 'src/content.js', 'popup/popup.js']) {
   const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   new vm.Script(code, { filename: rel });
 }
 
-console.log('ALL TESTS PASSED (5 suites)');
+// 6. Time-of-day scenes, and older saved data without the new fields
+{
+  const store = new Map([['xWriterStateV1', JSON.stringify({ wallpaperId: 'rainy-veranda', drafts: [{ id: 'd1', text: 'old' }] })]]);
+  const windowObj = {
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  runScriptInSandbox('src/storage.js', { window: windowObj, URL, console });
+  const storage = windowObj.XWriterStorage;
+
+  for (let hour = 0; hour < 24; hour += 1) {
+    const expected =
+      hour >= 5 && hour < 16 ? 'sunlit-study' : hour >= 16 && hour < 20 ? 'rainy-veranda' : 'rainy-midnight';
+    assert.equal(storage.resolveAutoScene(hour), expected, `Wrong scene at ${hour}:00`);
+  }
+
+  const loaded = await storage.loadState();
+  assert.equal(loaded.wallpaperId, 'rainy-veranda');
+  assert.equal(loaded.drafts[0].text, 'old');
+  assert.equal(loaded.autoScene, false);
+  assert.equal(loaded.zenMode, false);
+  assert.equal(loaded.soundMode, 'off');
+  assert.equal(loaded.sprintMinutes, 15);
+}
+
+// 7. Quote card text fitting (fake canvas: every character is half the font size wide)
+{
+  const windowObj = {};
+  runScriptInSandbox('src/quote-card.js', { window: windowObj, Intl, console });
+  const card = windowObj.XWriterQuoteCard;
+  const ctx = {
+    font: '500 24px serif',
+    measureText(text) {
+      return { width: Array.from(text).length * (Number(/(\d+)px/.exec(this.font)[1]) / 2) };
+    }
+  };
+
+  assert.deepEqual([...card.wrapLines(ctx, 'one two\n\nthree', 100)], ['one two', '', 'three']);
+
+  const long = 'x'.repeat(95);
+  const pieces = card.wrapLines(ctx, long, 120);
+  assert.equal(pieces.join(''), long, 'Splitting a long word must not lose characters');
+  assert.ok(pieces.every((line) => line.length <= 10));
+
+  const family = '👨‍👩‍👧‍👦';
+  assert.ok(
+    card.wrapLines(ctx, family.repeat(6), 120).every((line) => line.replaceAll(family, '') === ''),
+    'Joined emoji must stay whole'
+  );
+
+  const short = card.fitText(ctx, 'Short line', 748, 418, 'serif');
+  assert.equal(short.fontSize, 38);
+  assert.equal(short.truncated, false);
+
+  const huge = card.fitText(ctx, 'many words here '.repeat(400), 748, 418, 'serif');
+  assert.equal(huge.truncated, true);
+  assert.ok(huge.lines.length * huge.lineHeight <= 418, 'Shortened text must fit the card');
+  assert.ok(huge.lines.at(-1).endsWith('…'));
+
+  await assert.rejects(() => card.renderQuoteCard({ text: '   ' }), /Write something first/);
+}
+
+// 8. Sound controller: silent until needed, waits for a gesture, releases the context
+{
+  const contexts = [];
+  const param = () => ({
+    value: 0,
+    setValueAtTime() {},
+    linearRampToValueAtTime(v) { this.value = v; },
+    exponentialRampToValueAtTime() {},
+    cancelScheduledValues() {}
+  });
+  const node = () => ({ gain: param(), frequency: param(), Q: param(), connect() {}, disconnect() {}, start() {}, stop() {} });
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      this.sampleRate = 800;
+      this.currentTime = 0;
+      this.destination = {};
+      contexts.push(this);
+    }
+    createGain() { return node(); }
+    createBiquadFilter() { return node(); }
+    createBufferSource() { return node(); }
+    createOscillator() { return node(); }
+    createBuffer(channels, length) {
+      const data = Array.from({ length: channels }, () => new Float32Array(length));
+      return { getChannelData: (ch) => data[ch] };
+    }
+    async resume() { this.state = 'running'; }
+    async suspend() { this.state = 'suspended'; }
+    async close() { this.state = 'closed'; }
+  }
+  const windowObj = { AudioContext: FakeAudioContext };
+  const documentObj = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  runScriptInSandbox('src/sound.js', {
+    window: windowObj, document: documentObj, console, setTimeout, clearTimeout, setInterval, clearInterval
+  });
+  const sound = windowObj.XWriterSound.createSoundController();
+
+  sound.setConfig({ soundMode: 'off' });
+  sound.resume();
+  assert.equal(contexts.length, 0, 'No audio context may exist while sound is off');
+
+  sound.setConfig({ soundMode: 'not-a-mode' });
+  assert.equal(sound.getMode(), 'off');
+
+  sound.setConfig({ soundMode: 'rain' });
+  assert.equal(contexts.length, 1);
+  assert.equal(contexts[0].state, 'running');
+
+  sound.setConfig({ soundMode: 'rain', soundMuted: true });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(contexts[0].state, 'suspended', 'Mute must stop audio work');
+  sound.resume();
+  assert.equal(contexts[0].state, 'suspended', 'A click must not undo mute');
+
+  sound.destroy();
+  assert.equal(contexts[0].state, 'closed');
+  sound.playChime();
+  assert.equal(contexts.length, 1, 'A destroyed controller must stay silent');
+}
+
+// 9. Zen, Escape, mute, and sprint in the real ui.js, with two tabs on one store and a stub DOM
+{
+  const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+  const db = {};
+  const storageListeners = new Set();
+
+  function openTab() {
+    const rootClasses = new Set();
+    const makeElement = () => {
+      const handlers = {};
+      const children = {};
+      const el = {
+        handlers,
+        innerHTML: '',
+        value: '',
+        style: { setProperty() {} },
+        dataset: {},
+        classList: { add() {}, remove() {}, toggle() {}, replace() {} },
+        addEventListener: (type, fn) => (handlers[type] ??= []).push(fn),
+        removeEventListener: (type, fn) => {
+          handlers[type] = (handlers[type] || []).filter((f) => f !== fn);
+        },
+        querySelector: (sel) => (/composer-input|sprint-label/.test(sel) ? (children[sel] ??= makeElement()) : null),
+        querySelectorAll: () => [],
+        attachShadow: () => (el.shadowRoot = makeElement()),
+        setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, insertAdjacentElement() {},
+        focus() {}, setSelectionRange() {}, pause() {}, load() {}, play: async () => {}
+      };
+      return el;
+    };
+    const elements = [];
+    const windowObj = makeElement();
+    windowObj.innerHeight = 800;
+    const documentObj = {
+      ...makeElement(),
+      hidden: false,
+      createElement: () => {
+        const el = makeElement();
+        elements.push(el);
+        return el;
+      },
+      documentElement: { classList: { contains: (name) => rootClasses.has(name) } }
+    };
+    const chromeObj = {
+      runtime: { getURL: (rel) => rel },
+      storage: {
+        local: {
+          get: (keys, cb) => cb(structuredClone(Object.fromEntries(keys.map((k) => [k, db[k]])))),
+          set: (obj, cb) => {
+            Object.assign(db, structuredClone(obj));
+            cb();
+            const changes = Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, { newValue: structuredClone(v) }]));
+            for (const fn of [...storageListeners]) fn(changes, 'local');
+          }
+        },
+        onChanged: { addListener: (fn) => storageListeners.add(fn), removeListener: (fn) => storageListeners.delete(fn) }
+      }
+    };
+    const sandbox = {
+      window: windowObj, document: documentObj, chrome: chromeObj, navigator: { platform: 'MacIntel' },
+      URL, console, setTimeout, clearTimeout, setInterval, clearInterval
+    };
+    for (const rel of ['src/storage.js', 'src/icons.js', 'src/ui.js']) runScriptInSandbox(rel, sandbox);
+    const storage = windowObj.XWriterStorage;
+
+    const tab = { rootClasses };
+    let shadow = null;
+    tab.mount = async () => {
+      const host = makeElement();
+      const app = windowObj.XWriterUI.createWriterApp({
+        mountNode: host,
+        cssText: '',
+        initialState: await storage.loadState(),
+        onStateChange: (next) => storage.saveState(next),
+        bridge: {}
+      });
+      shadow = host.shadowRoot;
+      const unsubscribe = storage.subscribeState((next) => app.updateState(next));
+      tab.unmount = () => {
+        unsubscribe();
+        app.destroy();
+      };
+    };
+    tab.find = (sel) => shadow.querySelector(sel);
+    tab.innerKey = (key) => {
+      for (const fn of shadow.handlers.keydown) {
+        fn({ key, target: {}, preventDefault() {}, stopPropagation() {} });
+      }
+    };
+    tab.markup = () => elements.filter((el) => el.innerHTML.includes('data-role="stage"')).at(-1).innerHTML;
+    tab.type = (value) => {
+      const target = { value, style: {}, scrollHeight: 60, dataset: { role: 'composer-input' } };
+      for (const fn of shadow.handlers.input) fn({ target });
+    };
+    tab.click = (action, dataset = {}) => {
+      const button = { dataset: { action, ...dataset } };
+      const target = { closest: (sel) => (sel === '[data-action]' ? button : null) };
+      for (const fn of shadow.handlers.click) fn({ target });
+    };
+    tab.pageKey = (key, extra = {}) => {
+      const event = { key, isTrusted: true, defaultPrevented: false, preventDefault() {}, ...extra };
+      for (const fn of windowObj.handlers.keydown) fn(event);
+    };
+    return tab;
+  }
+
+  const saved = () => db.xWriterStateV1;
+  const idle = openTab();
+  const writing = openTab();
+  await idle.mount();
+  await writing.mount();
+
+  writing.pageKey('.', { metaKey: true });
+  await tick();
+  assert.equal(saved().zenMode, true);
+  writing.type('long draft from the other tab');
+  await tick(450);
+  assert.equal(saved().composerScratch, 'long draft from the other tab');
+
+  idle.pageKey('Escape', { isTrusted: false });
+  idle.pageKey('Escape', { defaultPrevented: true });
+  idle.rootClasses.add('x-writer-native-layer-open');
+  idle.pageKey('Escape');
+  idle.innerKey('Escape');
+  await tick();
+  assert.equal(saved().zenMode, true, "Escape meant for X must not leave Zen");
+
+  idle.rootClasses.clear();
+  idle.pageKey('Escape');
+  await tick();
+  assert.equal(saved().zenMode, false);
+  assert.equal(
+    saved().composerScratch,
+    'long draft from the other tab',
+    'Leaving Zen in an idle tab must keep text saved by another tab'
+  );
+
+  idle.click('select-sound', { sound: 'rain' });
+  await tick();
+  idle.click('toggle-mute');
+  idle.click('start-sprint');
+  idle.unmount();
+  await idle.mount();
+  assert.ok(idle.markup().includes('Unmute soundscape'), 'Mute must survive a trip away from Home');
+  assert.ok(idle.markup().includes('data-role="sprint-label"'), 'A sprint must survive a trip away from Home');
+  await tick(650);
+  assert.match(idle.find('[data-role="sprint-label"]').textContent || '', /^1[45]:\d\d$/, 'The countdown must keep running');
+
+  idle.unmount();
+  writing.unmount();
+}
+
+console.log('ALL TESTS PASSED (9 suites)');

@@ -64,21 +64,32 @@
     { id: 'moon', name: 'Moon', iconKey: 'brandMoon' }
   ];
 
+  function resolveAutoScene(hour = new Date().getHours()) {
+    if (hour >= 5 && hour < 16) return 'sunlit-study';
+    if (hour >= 16 && hour < 20) return 'rainy-veranda';
+    return 'rainy-midnight';
+  }
+
   const DEFAULT_STATE = {
     mode: 'writer',
     themeId: 'midnight',
     brandIcon: 'bird',
     brandEmoji: '',
     sidebarCollapsed: false,
+    zenMode: false,
     draftsOpen: true,
     postsOpen: true,
     showMyPosts: true,
     wallpaperId: 'rainy-midnight',
+    autoScene: false,
     customWallpaperName: null,
     customWallpaperKind: null, // 'image' | 'video' | null
     wallpaperDim: 0.28,
     wallpaperBlur: 0,
     ambientMode: 'auto', // 'auto' | 'rain' | 'dust' | 'fireflies' | 'snow' | 'stars' | 'off'
+    soundMode: 'off', // 'off' | 'rain' | 'fireplace' | 'room'
+    soundVolume: 0.35,
+    sprintMinutes: 15,
     sceneMotion: true,
     composerStyle: 'frosted', // 'frosted' | 'deep' | 'minimal' | 'solid'
     composerWidth: 'standard', // 'cozy' | 'standard' | 'wide'
@@ -361,6 +372,7 @@
     DEFAULT_THEMES,
     DEFAULT_BRAND_ICONS,
     DEFAULT_WALLPAPERS,
+    resolveAutoScene,
     resolveAssetUrl,
     sanitizeXPostUrl,
     loadState,
