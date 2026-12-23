@@ -584,10 +584,11 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
       setInterval: (fn, ms) => setInterval(fn, ms).unref(),
       fetch: async () => ({ ok: true, text: async () => '' })
     };
-    for (const rel of ['src/storage.js', 'src/icons.js', 'src/ui.js']) runScriptInSandbox(rel, sandbox);
+    for (const rel of ['src/storage.js', 'src/icons.js', 'src/x-bridge.js', 'src/ui.js']) runScriptInSandbox(rel, sandbox);
     const storage = windowObj.XWriterStorage;
+    const bridge = windowObj.XWriterBridge;
 
-    const tab = { rootClasses };
+    const tab = { rootClasses, bridge };
     let shadow = null;
     tab.mount = async () => {
       const host = makeElement();
@@ -596,7 +597,7 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
         cssText: '',
         initialState: await storage.loadState(),
         onStateChange: (next) => storage.saveState(next),
-        bridge: {}
+        bridge
       });
       shadow = host.shadowRoot;
       const unsubscribe = storage.subscribeState((next) => app.updateState(next));
@@ -608,6 +609,7 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
     tab.boot = (handle = null) => {
       windowObj.location = { pathname: '/home' };
       windowObj.XWriterBridge = {
+        ...bridge,
         isOnXHost: () => true,
         isHomePath: () => true,
         isLoggedInOnX: () => true,
@@ -636,6 +638,10 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
     tab.type = (value) => {
       const target = { value, style: {}, scrollHeight: 60, dataset: { role: 'composer-input' } };
       for (const fn of shadow.handlers.input) fn({ target });
+    };
+    tab.attach = (...files) => {
+      const target = { files, value: '', dataset: { role: 'media-file' } };
+      for (const fn of shadow.handlers.change) fn({ target });
     };
     tab.click = (action, dataset = {}) => {
       const button = { dataset: { action, ...dataset } };
@@ -690,6 +696,38 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
   assert.ok(idle.markup().includes('data-role="sprint-label"'), 'A sprint must survive a trip away from Home');
   await tick(650);
   assert.match(idle.find('[data-role="sprint-label"]').textContent || '', /^1[45]:\d\d$/, 'The countdown must keep running');
+
+  const uploading = openTab();
+  await uploading.mount();
+  uploading.click('new-post');
+  await tick();
+  uploading.type('post with a video https://github.com/weskcode/twitta');
+  uploading.attach(new File(['v'], 'promo.mp4', { type: 'video/mp4' }), new File(['p'], 'photo.png', { type: 'image/png' }));
+  await tick(450);
+  assert.match(uploading.markup(), /<video src="blob:[^>]*aria-label="Attached video"/, 'A video must not render as a broken picture');
+  assert.match(uploading.markup(), /<img src="blob:[^>]*alt="Attached media"/);
+
+  let finishPost;
+  const sentFiles = [];
+  uploading.bridge.publishPost = ({ files }) => {
+    sentFiles.push(files);
+    return new Promise((resolve) => { finishPost = resolve; });
+  };
+  uploading.click('publish');
+  uploading.click('new-post');
+  uploading.click('remove-media', { id: uploading.markup().match(/data-action="remove-media" data-id="([^"]+)"/)[1] });
+  await tick();
+  assert.match(saved().composerScratch, /^post with a video/, 'New post must not clear the text during an upload');
+  finishPost({ ok: false, error: 'X did not finish' });
+  await tick();
+  assert.match(saved().composerScratch, /^post with a video/, 'A failed upload must keep the text');
+  uploading.click('publish');
+  assert.equal(sentFiles[1].length, 2, 'Media must not be removable during an upload');
+  assert.ok(sentFiles[1].every((file, i) => file === sentFiles[0][i]), 'A retry must send the same files, so the bridge can reuse the upload');
+  finishPost({ ok: true, post: null });
+  await tick();
+  assert.equal(saved().composerScratch, '');
+  uploading.unmount();
 
   const stage = () => idle.find('[data-role="stage"]').classList.contains('is-pattern');
   const background = () => idle.find('[data-role="wallpaper-bg"]').style.backgroundImage;

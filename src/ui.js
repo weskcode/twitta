@@ -33,6 +33,13 @@
   ];
 
   const SPRINT_OPTIONS = [15, 25];
+
+  const COMPOSER_ACTIONS = new Set([
+    'set-mode', 'new-post', 'load-draft', 'reuse-post', 'add-media', 'remove-media', 'toggle-poll',
+    'add-poll-choice', 'pick-emoji', 'pick-audience', 'reset-audience', 'native-gif', 'native-schedule',
+    'native-location', 'go-profile', 'open-grok', 'open-messages'
+  ]);
+
   const IS_MAC = /mac/i.test(navigator.platform || '');
   const ZEN_SHORTCUT = IS_MAC ? '⌘.' : 'Ctrl+.';
 
@@ -248,7 +255,7 @@
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         toast.classList.remove('is-visible');
-      }, 2800);
+      }, isError ? 7000 : 2800);
     }
 
     async function commitState(patch, { rerender = true } = {}) {
@@ -612,6 +619,7 @@
       isPublishing = true;
       let publishedOk = false;
       updateComposerControls();
+      if (attachedFiles.length > 0) showToast('Uploading to X. Keep this tab open.');
 
       try {
         const result = await bridge.publishPost({
@@ -704,10 +712,10 @@
       if (draftBtn) draftBtn.disabled = !canSaveDraft();
       if (postBtn) {
         postBtn.disabled = !canPublish();
-        postBtn.textContent = isPublishing ? 'Posting...' : 'Post';
+        postBtn.textContent = !isPublishing ? 'Post' : attachedFiles.length > 0 ? 'Uploading...' : 'Posting...';
       }
       if (countEl) {
-        const len = composerText.length;
+        const len = bridge.countXCharacters(composerText);
         const mode = state.charCountMode || (state.showCharCount ? 'count' : 'off');
         if (mode !== 'off' && len > 0) {
           countEl.hidden = false;
@@ -861,7 +869,11 @@
                 .map(
                   (item) => `
                 <div class="media-thumb">
-                  <img src="${item.url}" alt="Attached media" />
+                  ${
+                    item.file.type.startsWith('video/')
+                      ? `<video src="${item.url}" muted playsinline preload="metadata" aria-label="Attached video"></video>`
+                      : `<img src="${item.url}" alt="Attached media" />`
+                  }
                   <button type="button" class="media-remove" data-action="remove-media" data-id="${escapeHtml(item.id)}" aria-label="Remove attachment">
                     ${icons.close}
                   </button>
@@ -1596,6 +1608,12 @@
       }
 
       const action = target.dataset.action;
+
+      // An upload can take minutes, and success clears the composer
+      if (isPublishing && COMPOSER_ACTIONS.has(action)) {
+        showToast('Still posting to X. Wait until it finishes.');
+        return;
+      }
 
       if (action !== 'toggle-brand-menu') brandMenuOpen = false;
       if (action !== 'toggle-emoji' && action !== 'pick-emoji') emojiOpen = false;
