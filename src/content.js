@@ -10,6 +10,8 @@
   if (!storage || !bridge || !ui) return;
 
   let currentState = { ...storage.DEFAULT_STATE };
+  // Twitta saves its whole state, so it must stay closed until the saved state has loaded
+  let stateLoaded = false;
   let customWallpaperUrl = null;
   let customMedia = null;
   let writerApp = null;
@@ -18,6 +20,23 @@
   let cachedCss = null;
   let mountToken = 0;
   let lastPath = window.location.pathname;
+
+  async function loadSavedState() {
+    if (stateLoaded) return true;
+    const beforeLoad = currentState;
+    try {
+      const [loaded, wallpaper] = await Promise.all([
+        storage.loadState(),
+        storage.loadCustomWallpaper()
+      ]);
+      customWallpaperUrl = wallpaper;
+      if (currentState === beforeLoad) currentState = loaded;
+      stateLoaded = true;
+    } catch (err) {
+      console.warn('Twitta could not load its saved state:', err?.message);
+    }
+    return stateLoaded;
+  }
 
   async function loadWriterCss() {
     if (cachedCss) return cachedCss;
@@ -31,7 +50,7 @@
   }
 
   function shouldShowWriterOverlay() {
-    if (currentState.mode !== 'writer') return false;
+    if (!stateLoaded || currentState.mode !== 'writer') return false;
     if (!bridge.isOnXHost()) return true;
     return bridge.isHomePath(window.location.pathname) && bridge.isLoggedInOnX();
   }
@@ -43,6 +62,10 @@
     }
   }
 
+  function setReturnPillLabel(text) {
+    if (returnPillEl) returnPillEl.shadowRoot.querySelector('span').textContent = text;
+  }
+
   function ensureReturnPill() {
     if (!bridge.isOnXHost()) return;
     if (shouldShowWriterOverlay() || !bridge.isLoggedInOnX()) {
@@ -50,7 +73,10 @@
       return;
     }
 
-    if (returnPillEl) return;
+    if (returnPillEl) {
+      if (stateLoaded) setReturnPillLabel('Twitta');
+      return;
+    }
     returnPillEl = document.createElement('div');
     returnPillEl.id = 'x-writer-return-host';
 
@@ -88,8 +114,14 @@
     `;
 
     shadow.querySelector('button').addEventListener('click', async () => {
-      if (currentState.mode !== 'writer') {
-        currentState = await storage.updateState((prev) => ({ ...prev, mode: 'writer' }));
+      try {
+        if (!(await loadSavedState())) throw new Error('No saved state');
+        if (currentState.mode !== 'writer') {
+          currentState = await storage.updateState((prev) => ({ ...prev, mode: 'writer' }));
+        }
+      } catch {
+        setReturnPillLabel('Drafts did not load. Try again');
+        return;
       }
       if (!bridge.isHomePath(window.location.pathname)) {
         const homeLink = document.querySelector('a[data-testid="AppTabBar_Home_Link"]');
@@ -308,6 +340,8 @@
         lastPath = window.location.pathname;
         syncOverlay();
         setTimeout(syncHandleAndProfilePosts, 900);
+      } else if (!stateLoaded) {
+        ensureReturnPill();
       } else if (
         bridge.isOnXHost() &&
         currentState.mode === 'writer' &&
@@ -345,18 +379,31 @@
   window.addEventListener('keyup', interceptWriterKeys, true);
 
   async function init() {
-    try {
-      [currentState, customWallpaperUrl] = await Promise.all([
-        storage.loadState(),
-        storage.loadCustomWallpaper()
-      ]);
-    } catch {
-      currentState = { ...storage.DEFAULT_STATE };
-      customWallpaperUrl = null;
+    storage.subscribeState(async (nextState) => {
+      currentState = nextState;
+      stateLoaded = true;
+      if (nextState.wallpaperId === 'custom') {
+        customWallpaperUrl = await storage.loadCustomWallpaper();
+        const prevMedia = customMedia;
+        customMedia = await loadStoredCustomMedia();
+        if (!writerApp && prevMedia && prevMedia.isObjectUrl && prevMedia.url) {
+          URL.revokeObjectURL(prevMedia.url);
+        }
+      }
+      await syncOverlay();
+    });
+
+    for (const delay of [0, 100, 300, 900]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (await loadSavedState()) break;
     }
 
     // Only apply pre-paint cover on explicit /home so logged-out / never flashes black
-    if (currentState.mode === 'writer' && window.location.pathname.replace(/\/+$/, '') === '/home') {
+    if (
+      stateLoaded &&
+      currentState.mode === 'writer' &&
+      window.location.pathname.replace(/\/+$/, '') === '/home'
+    ) {
       document.documentElement.classList.add('x-writer-active');
     }
 
@@ -370,19 +417,6 @@
     } else {
       await startMount();
     }
-
-    storage.subscribeState(async (nextState) => {
-      currentState = nextState;
-      if (nextState.wallpaperId === 'custom') {
-        customWallpaperUrl = await storage.loadCustomWallpaper();
-        const prevMedia = customMedia;
-        customMedia = await loadStoredCustomMedia();
-        if (!writerApp && prevMedia && prevMedia.isObjectUrl && prevMedia.url) {
-          URL.revokeObjectURL(prevMedia.url);
-        }
-      }
-      await syncOverlay();
-    });
 
     watchRouteChanges();
   }

@@ -793,6 +793,12 @@ button {
   }
 }
 
+@keyframes xw-pattern-drift {
+  to {
+    transform: translate3d(var(--tile-w), var(--tile-h), 0);
+  }
+}
+
 @keyframes xw-lamp-glow {
   0% {
     opacity: 0.72;
@@ -891,6 +897,40 @@ button {
       rgba(6, 7, 9, calc(var(--dim, 0.28) + 0.22)) 100%
     );
   pointer-events: none;
+}
+
+.stage.is-pattern .wallpaper-bg {
+  inset: calc(-1 * var(--tile-h) - 32px) calc(-1 * var(--tile-w) - 32px);
+  background-size: var(--tile-w) var(--tile-h), cover;
+  background-position: 0 0;
+  transform: none;
+}
+
+.stage.has-motion.is-pattern .wallpaper-bg {
+  animation: xw-pattern-drift 48s linear infinite;
+}
+
+.stage.is-pattern .wallpaper-scrim {
+  background:
+    radial-gradient(
+      ellipse 52% 48% at 50% 38%,
+      rgba(var(--shade), calc(var(--dim, 0.28) + 0.24)) 0%,
+      rgba(var(--shade), calc(var(--dim, 0.28) * 0.6)) 55%,
+      rgba(var(--shade), 0) 100%
+    ),
+    rgba(var(--shade), calc(var(--dim, 0.28) * 0.4));
+}
+
+.stage.is-pattern .composer-card {
+  box-shadow: 0 18px 44px rgba(var(--shade), 0.42), 0 3px 12px rgba(var(--shade), 0.24);
+}
+
+.app.is-zen .stage.is-pattern .composer-card {
+  box-shadow: none;
+}
+
+.app.is-zen .stage.is-pattern .wallpaper-scrim {
+  background: rgba(var(--shade), calc(var(--dim, 0.28) * 0.4 + 0.66));
 }
 
 @media (prefers-reduced-motion: reduce) {

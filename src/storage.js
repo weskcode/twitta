@@ -42,6 +42,104 @@
     }
   ];
 
+  // Each pattern is one seamless SVG tile; `shade` tints the dim layer so light patterns stay warm
+  const PATTERNS = [
+    {
+      id: 'pattern-gingham',
+      name: 'Meadow Gingham',
+      base: '#dce5cb',
+      shade: '46, 62, 40',
+      tile: [56, 56],
+      art: '<g fill="#86a87f" fill-opacity=".5"><path d="M0 0h28v56H0z"/><path d="M0 0h56v28H0z"/></g>'
+    },
+    {
+      id: 'pattern-waves',
+      name: 'Sea Waves',
+      base: '#24435d',
+      shade: '10, 20, 32',
+      tile: [96, 48],
+      art: [[0, 0], [96, 0], [48, 24], [0, 48], [96, 48], [-48, 24], [144, 24], [48, 72], [-48, 72], [144, 72]]
+        .sort((a, b) => a[1] - b[1])
+        .map(
+          ([x, y]) =>
+            `<g transform="translate(${x} ${y})" fill="#24435d" stroke="#8dbac6" stroke-opacity=".62" stroke-width="2"><circle r="46"/><circle r="34"/><circle r="22"/><circle r="10"/></g>`
+        )
+        .join('')
+    },
+    {
+      id: 'pattern-clouds',
+      name: 'Soft Clouds',
+      base: '#94c1d6',
+      shade: '24, 52, 74',
+      tile: [260, 180],
+      art: [[62, 62, 1], [192, 152, 0.82]]
+        .map(
+          ([x, y, k]) =>
+            `<path transform="translate(${x} ${y}) scale(${k})" fill="#eef5f1" d="M-46 18a16 16 0 0 1 3-31 25 25 0 0 1 46-9 19 19 0 0 1 30 14 14 14 0 0 1 7 26z"/>`
+        )
+        .join('')
+    },
+    {
+      id: 'pattern-sprigs',
+      name: 'Leaf Sprigs',
+      base: '#2f4b3c',
+      shade: '12, 24, 18',
+      tile: [150, 150],
+      art: [[38, 40, 18], [113, 115, -24]]
+        .map(
+          ([x, y, turn]) =>
+            `<g transform="translate(${x} ${y}) rotate(${turn})" fill="#9ebd88"><path d="M0 27C1 9 1-7 0-23" fill="none" stroke="#9ebd88" stroke-width="2" stroke-linecap="round"/><path d="M0-35c6 6 6 12 0 17-6-5-6-11 0-17zM1-4c3-9 10-12 18-11-1 8-8 13-18 11zM-1 3c-3-9-10-12-18-11 1 8 8 13 18 11zM1 14c3-9 10-12 18-11-1 8-8 13-18 11zM-1 21c-3-9-10-12-18-11 1 8 8 13 18 11z"/></g>`
+        )
+        .join('') + '<g fill="#e3a06f"><circle cx="110" cy="38" r="4"/><circle cx="121" cy="44" r="3"/><circle cx="35" cy="114" r="4"/><circle cx="46" cy="108" r="3"/></g>'
+    },
+    {
+      id: 'pattern-stars',
+      name: 'Little Stars',
+      base: '#262c4c',
+      shade: '10, 12, 28',
+      tile: [200, 200],
+      art: '<g fill="#f2d796"><path d="M42 30q3 13 14 16-11 3-14 16-3-13-14-16 11-3 14-16zM146 122q3 13 14 16-11 3-14 16-3-13-14-16 11-3 14-16z"/><path d="M132 40q1.5 7 7 8.5-5.5 1.5-7 8.5-1.5-7-7-8.5 5.5-1.5 7-8.5zM52 140q1.5 7 7 8.5-5.5 1.5-7 8.5-1.5-7-7-8.5 5.5-1.5 7-8.5z"/><g fill-opacity=".65"><circle cx="92" cy="88" r="2"/><circle cx="184" cy="78" r="2"/><circle cx="96" cy="180" r="2"/><circle cx="12" cy="98" r="2"/></g></g>'
+    },
+    {
+      id: 'pattern-stripes',
+      name: 'Awning Stripes',
+      base: '#eccfaa',
+      shade: '74, 40, 26',
+      tile: [88, 88],
+      art: '<path fill="#d88f6c" fill-opacity=".72" d="M0 0h44v88H0z"/>'
+    },
+    {
+      id: 'pattern-grid',
+      name: 'Notebook Grid',
+      base: '#efeadb',
+      shade: '66, 58, 44',
+      tile: [36, 36],
+      art: '<path fill="none" stroke="#7fa3b3" stroke-opacity=".55" stroke-width="1.5" d="M0 18h36M18 0v36"/>'
+    },
+    {
+      id: 'pattern-dots',
+      name: 'Polka Dots',
+      base: '#d99a96',
+      shade: '66, 28, 32',
+      tile: [64, 64],
+      art: '<g fill="#f8e7d8"><circle cx="16" cy="16" r="7"/><circle cx="48" cy="48" r="7"/></g>'
+    }
+  ];
+
+  function patternTileUrl({ base, tile: [width, height], art }) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><path fill="${base}" d="M0 0h${width}v${height}H0z"/>${art}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  for (const pattern of PATTERNS) {
+    DEFAULT_WALLPAPERS.push({
+      ...pattern,
+      type: 'pattern',
+      tileUrl: patternTileUrl(pattern),
+      fallbackGradient: `linear-gradient(${pattern.base}, ${pattern.base})`
+    });
+  }
+
   const DEFAULT_THEMES = [
     { id: 'midnight', name: 'Midnight', mode: 'dark', swatch: '#141417', accent: '#ffffff' },
     { id: 'warm-paper', name: 'Warm Study', mode: 'dark', swatch: '#231912', accent: '#f3c892' },

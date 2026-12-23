@@ -84,10 +84,19 @@
     return createImageBitmap(await response.blob());
   }
 
+  // createImageBitmap rejects SVG, so pattern tiles load as an image element
+  async function loadTile(url) {
+    const tile = new Image();
+    tile.src = url;
+    await tile.decode();
+    return tile;
+  }
+
   async function renderQuoteCard({
     text,
     handle = null,
     wallpaperUrl = null,
+    isPattern = false,
     videoFrame = null,
     isLightTheme = false,
     fontFamily = 'editorial'
@@ -116,12 +125,15 @@
     let backgroundMissing = false;
     if (!background && wallpaperUrl) {
       try {
-        background = await loadBackground(wallpaperUrl);
+        background = isPattern ? await loadTile(wallpaperUrl) : await loadBackground(wallpaperUrl);
       } catch {
         backgroundMissing = true;
       }
     }
-    if (background) {
+    if (background && isPattern) {
+      ctx.fillStyle = ctx.createPattern(background, 'repeat');
+      ctx.fillRect(0, 0, width, height);
+    } else if (background) {
       const sourceWidth = background.videoWidth || background.width;
       const sourceHeight = background.videoHeight || background.height;
       const scale = Math.max(width / sourceWidth, height / sourceHeight);
@@ -139,8 +151,9 @@
       height / 2,
       width * 0.7
     );
-    scrim.addColorStop(0, 'rgba(8, 9, 12, 0.24)');
-    scrim.addColorStop(1, 'rgba(6, 7, 10, 0.62)');
+    const tiled = background && isPattern;
+    scrim.addColorStop(0, `rgba(8, 9, 12, ${tiled ? 0 : 0.24})`);
+    scrim.addColorStop(1, `rgba(6, 7, 10, ${tiled ? 0.16 : 0.62})`);
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, width, height);
 

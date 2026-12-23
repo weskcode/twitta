@@ -5,6 +5,7 @@
   const statusPill = document.getElementById('status-pill');
   const themeList = document.getElementById('theme-list');
   const sceneList = document.getElementById('scene-list');
+  const patternList = document.getElementById('pattern-list');
   const ambientRow = document.getElementById('ambient-row');
   const openBtn = document.getElementById('open-x');
   const modeButtons = Array.from(document.querySelectorAll('.mode-btn'));
@@ -39,10 +40,18 @@
       .join('');
 
     const currentScene = state.autoScene ? storage.resolveAutoScene() : state.wallpaperId;
-    sceneList.innerHTML = storage.DEFAULT_WALLPAPERS.map(
-      (wp) =>
-        `<button type="button" class="scene-btn ${currentScene === wp.id ? 'is-active' : ''}" data-wallpaper="${wp.id}">${wp.name}</button>`
-    ).join('');
+    sceneList.innerHTML = storage.DEFAULT_WALLPAPERS.filter((wp) => wp.type !== 'pattern')
+      .map(
+        (wp) =>
+          `<button type="button" class="scene-btn ${currentScene === wp.id ? 'is-active' : ''}" data-wallpaper="${wp.id}">${wp.name}</button>`
+      )
+      .join('');
+    patternList.innerHTML = storage.DEFAULT_WALLPAPERS.filter((wp) => wp.type === 'pattern')
+      .map(
+        (wp) =>
+          `<button type="button" class="pattern-btn ${currentScene === wp.id ? 'is-active' : ''}" data-wallpaper="${wp.id}" title="${wp.name}" aria-label="${wp.name}" aria-pressed="${currentScene === wp.id}" style="background:url('${wp.tileUrl}') 0 0 / ${Math.min(wp.tile[0] / 2, 40)}px auto"></button>`
+      )
+      .join('');
 
     const currentAmbient = state.ambientMode || 'auto';
     ambientRow.innerHTML = AMBIENT_MODES.map(
@@ -68,11 +77,13 @@
     patchState({ themeId: btn.dataset.theme });
   });
 
-  sceneList.addEventListener('click', (event) => {
-    const btn = event.target.closest('[data-wallpaper]');
-    if (!btn) return;
-    patchState({ wallpaperId: btn.dataset.wallpaper, autoScene: false });
-  });
+  for (const list of [sceneList, patternList]) {
+    list.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-wallpaper]');
+      if (!btn) return;
+      patchState({ wallpaperId: btn.dataset.wallpaper, autoScene: false });
+    });
+  }
 
   ambientRow.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-ambient]');

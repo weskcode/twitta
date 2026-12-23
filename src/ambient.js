@@ -9,6 +9,8 @@
     if (ambientMode === 'snow') return 'snow';
     if (ambientMode === 'stars') return 'stars';
 
+    if (String(wallpaperId).startsWith('pattern-')) return 'off';
+
     // 'auto' matches each Studio Ghibli scene naturally
     switch (wallpaperId) {
       case 'rainy-midnight':
