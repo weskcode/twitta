@@ -276,6 +276,248 @@ function runScript(relPath, sandbox) {
   assert.equal(errRes.error, 'Duplicate tweet rejected');
 }
 
+// 4b. Media uploads, over-limit text, and retries against a fake X composer on a virtual clock
+{
+  function openFakeX({ tooLong = false, uploadMs = 0, attachmentsAppear = true, rejectAfterMs = 0, removable = true, confirmMs = 200 } = {}) {
+    const x = { now: 0, text: '', media: [], attachCalls: 0, posts: [], options: { tooLong, uploadMs, attachmentsAppear, removable, confirmMs } };
+    const timers = [];
+    const listeners = new Map();
+    let readyAt = 0;
+    let attachmentsNode = {};
+    x.swapMediaInX = (...files) => {
+      x.media = files;
+      attachmentsNode = {};
+    };
+    const later = (fn, ms = 0) => {
+      const timer = { at: x.now + ms, fn };
+      timers.push(timer);
+      return timer;
+    };
+    const cancel = (timer) => {
+      if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1);
+    };
+
+    const textarea = {
+      get innerText() { return x.text; },
+      focus() {},
+      dispatchEvent(event) { x.text = event.clipboardData.getData('text/plain'); }
+    };
+    const fileInput = {
+      files: [],
+      dispatchEvent() {
+        x.attachCalls += 1;
+        if (!x.options.attachmentsAppear) return;
+        x.media.push(...this.files);
+        readyAt = x.now + x.options.uploadMs;
+        if (rejectAfterMs) later(() => { x.media = []; }, rejectAfterMs);
+      }
+    };
+    const postButton = {
+      get disabled() {
+        return x.options.tooLong || x.now < readyAt || (!x.text && x.media.length === 0);
+      },
+      getAttribute: () => null,
+      click() {
+        const post = { id: String(x.posts.length + 1), text: x.text, media: [...x.media] };
+        x.posts.push(post);
+        later(() => {
+          x.text = '';
+          x.media = [];
+          listeners.get('x-writer:tweet-created')?.({ detail: post });
+        }, x.options.confirmMs);
+      }
+    };
+    const removeButton = { click() { if (x.options.removable) x.media.shift(); } };
+
+    const windowObj = {
+      location: { hostname: 'x.com', pathname: '/home' },
+      getSelection: () => null,
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type) => listeners.delete(type)
+    };
+    runScript('src/x-bridge.js', {
+      window: windowObj,
+      document: {
+        execCommand: () => false,
+        querySelector(sel) {
+          if (sel.includes('tweetTextarea_0')) return textarea;
+          if (sel.includes('fileInput')) return fileInput;
+          if (sel.includes('attachments')) {
+            if (x.media.length === 0) return null;
+            return sel.includes('Remove') ? removeButton : attachmentsNode;
+          }
+          return sel.includes('tweetButtonInline') ? postButton : null;
+        },
+        querySelectorAll: () => [],
+        documentElement: { classList: { add() {}, remove() {} } }
+      },
+      DataTransfer: class {
+        constructor() {
+          this.data = {};
+          this.files = [];
+          this.items = { add: (file) => this.files.push(file) };
+        }
+        setData(type, value) { this.data[type] = value; }
+        getData(type) { return this.data[type]; }
+      },
+      ClipboardEvent: class { constructor(type, init) { this.clipboardData = init.clipboardData; } },
+      Event: class {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      Date: { now: () => x.now },
+      setTimeout: later,
+      clearTimeout: cancel,
+      console
+    });
+
+    x.count = windowObj.XWriterBridge.countXCharacters;
+    x.publish = async (post) => {
+      let result = null;
+      let failure = null;
+      windowObj.XWriterBridge.publishPost(post).then((r) => { result = r; }, (e) => { failure = e; });
+      while (!result && !failure) {
+        await new Promise((r) => setImmediate(r));
+        timers.sort((a, b) => a.at - b.at);
+        const timer = timers.shift();
+        if (!timer) continue;
+        x.now = Math.max(x.now, timer.at);
+        timer.fn();
+      }
+      if (failure) throw failure;
+      return result;
+    };
+    return x;
+  }
+
+  const video = { name: 'promo.mp4', type: 'video/mp4' };
+  const photo = { name: 'photo.png', type: 'image/png' };
+
+  const slow = openFakeX({ uploadMs: 90000, confirmMs: 20000 });
+  const slowRes = await slow.publish({ text: 'With a video', files: [video] });
+  assert.equal(slowRes.ok, true, 'A video that needs 90 s to upload must still post');
+  assert.deepEqual(slow.posts[0].media, [video]);
+
+  const long = openFakeX({ tooLong: true });
+  const longRes = await long.publish({ text: 'word '.repeat(60) + 'end', files: [video] });
+  assert.equal(longRes.ok, false);
+  assert.match(longRes.error, /303 characters.*280/, 'The error must give the length and the limit');
+  assert.equal(long.attachCalls, 0, 'Over-limit text must fail before the upload starts');
+  assert.ok(long.now < 5000);
+
+  const premium = openFakeX();
+  assert.equal((await premium.publish({ text: 'word '.repeat(60) })).ok, true, 'X decides the limit, so Premium text still posts');
+
+  const lost = openFakeX({ attachmentsAppear: false });
+  const lostRes = await lost.publish({ text: 'Where is the video', files: [video] });
+  assert.match(lostRes.error, /did not take your media/);
+  assert.equal(lost.posts.length, 0, 'A post must never go out without its media');
+
+  const rejected = openFakeX({ uploadMs: 200000, rejectAfterMs: 3000 });
+  const rejectedRes = await rejected.publish({ text: 'Bad codec', files: [video] });
+  assert.equal(rejectedRes.ok, false);
+  assert.equal(rejected.posts.length, 0, 'If X drops the file, the text must not post alone');
+  assert.ok(rejected.now < 15000, 'A dropped file must fail at once');
+
+  const stuck = openFakeX({ uploadMs: 400000 });
+  assert.equal((await stuck.publish({ text: 'Slow line', files: [video] })).ok, false);
+  assert.equal((await stuck.publish({ text: 'Slow line', files: [video] })).ok, true);
+  assert.equal(stuck.attachCalls, 1, 'A retry must reuse the upload that X already holds');
+  assert.deepEqual(stuck.posts[0].media, [video]);
+
+  const slowPremium = openFakeX({ uploadMs: 900000 });
+  const slowPremiumRes = await slowPremium.publish({ text: 'x'.repeat(400), files: [video] });
+  assert.match(slowPremiumRes.error, /upload/, 'If X accepted long text, a slow upload must not be reported as a length error');
+
+  const swapped = openFakeX({ uploadMs: 400000 });
+  await swapped.publish({ text: 'Swap', files: [video] });
+  swapped.options.uploadMs = 0;
+  swapped.now += 400000;
+  assert.equal((await swapped.publish({ text: 'Swap', files: [photo] })).ok, true);
+  assert.deepEqual(swapped.posts[0].media, [photo], 'A replaced file must not post beside the old one');
+
+  const removed = openFakeX({ uploadMs: 400000, removable: false });
+  await removed.publish({ text: 'Text only now', files: [video] });
+  removed.now += 400000;
+  const removedRes = await removed.publish({ text: 'Text only now' });
+  assert.equal(removedRes.ok, false);
+  assert.match(removedRes.error, /Reload/);
+  assert.equal(removed.posts.length, 0, 'A removed file must never post');
+
+  const longGif = openFakeX({ tooLong: true });
+  longGif.media = [{ name: 'native.gif' }];
+  assert.match((await longGif.publish({ text: 'x'.repeat(300) })).error, /300 characters/);
+
+  const gif = openFakeX();
+  const nativeGif = { name: 'native.gif' };
+  gif.media = [nativeGif];
+  assert.equal((await gif.publish({ text: 'GIF from the X picker' })).ok, true);
+  assert.deepEqual(gif.posts[0].media, [nativeGif], 'Media the user added in X must stay');
+
+  const videoThenGif = openFakeX();
+  await videoThenGif.publish({ text: 'Video first', files: [video] });
+  videoThenGif.media = [nativeGif];
+  assert.equal((await videoThenGif.publish({ text: 'Then a GIF' })).ok, true);
+  assert.deepEqual(videoThenGif.posts[1].media, [nativeGif], 'A finished post must not claim the next GIF');
+
+  for (const files of [[video], []]) {
+    const swappedInX = openFakeX({ uploadMs: 400000 });
+    await swappedInX.publish({ text: 'Swapped in Standard mode', files: [video] });
+    swappedInX.swapMediaInX(nativeGif);
+    swappedInX.now += 400000;
+    assert.match((await swappedInX.publish({ text: 'Swapped in Standard mode', files })).error, /Reload/);
+    assert.equal(swappedInX.posts.length, 0);
+    assert.deepEqual(swappedInX.media, [nativeGif], 'Twitta must not remove media that it did not add');
+  }
+
+  const mixed = openFakeX();
+  mixed.media = [nativeGif];
+  assert.match((await mixed.publish({ text: 'GIF and video', files: [video] })).error, /already holds media/);
+  assert.equal(mixed.posts.length, 0);
+
+  const twice = openFakeX({ uploadMs: 90000 });
+  const [first, second] = await Promise.all([
+    twice.publish({ text: 'Once only', files: [video] }),
+    twice.publish({ text: 'Once only', files: [video] })
+  ]);
+  assert.equal(first.ok, true);
+  assert.match(second.error, /Still posting/);
+  assert.equal(twice.posts.length, 1);
+  assert.equal((await twice.publish({ text: 'Next post' })).ok, true, 'The lock must open after each post');
+
+  const cleared = openFakeX({ uploadMs: 400000 });
+  await cleared.publish({ text: 'Deleted later', files: [video] });
+  assert.equal((await cleared.publish({ text: '', files: [video] })).ok, true);
+  assert.equal(cleared.posts[0].text, '', 'Text the user deleted must never post');
+
+  const grown = openFakeX({ uploadMs: 400000 });
+  await grown.publish({ text: 'Short', files: [video] });
+  grown.options.tooLong = true;
+  const retryStart = grown.now;
+  assert.match((await grown.publish({ text: 'x'.repeat(300), files: [video] })).error, /300 characters/);
+  assert.ok(grown.now - retryStart < 6000, 'Text made too long for a retry must fail at once');
+
+  assert.match(
+    (await slowPremium.publish({ text: 'x'.repeat(400), files: [video] })).error || '',
+    /^$|upload/,
+    'A Premium retry must not be reported as a length error'
+  );
+
+  const silent = openFakeX({ confirmMs: 1e9 });
+  assert.match((await silent.publish({ text: 'No answer' })).error, /Check your profile/);
+
+  for (const [text, expected] of [
+    ['', 0],
+    ['plain text', 10],
+    ['line\n\nline', 10],
+    ['https://github.com/weskcode/twitta', 23],
+    ['See https://a.co, then (http://example.com/' + 'x'.repeat(90) + ').', 60],
+    ['日本語', 6],
+    ['“quotes” — and…', 16],
+    ['👍🏽👨‍👩‍👧‍👦🇯🇵❤️1️⃣', 10]
+  ]) {
+    assert.equal(slow.count(text), expected, `Wrong count for ${JSON.stringify(text)}`);
+  }
+}
+
 // 5. Ambient animation lifecycle stress (25 rapid mount/unmount cycles, all modes, hidden/reduced-motion)
 {
   let activeRafs = new Set();
