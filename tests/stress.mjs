@@ -278,15 +278,20 @@ function runScript(relPath, sandbox) {
 
 // 4b. Media uploads, over-limit text, and retries against a fake X composer on a virtual clock
 {
-  function openFakeX({ tooLong = false, uploadMs = 0, attachmentsAppear = true, rejectAfterMs = 0, removable = true, confirmMs = 200 } = {}) {
+  function openFakeX({ tooLong = false, uploadMs = 0, attachmentsAppear = true, rejectAfterMs = 0, redrawAfterMs = 0, removable = true, confirmMs = 200 } = {}) {
     const x = { now: 0, text: '', media: [], attachCalls: 0, posts: [], options: { tooLong, uploadMs, attachmentsAppear, removable, confirmMs } };
     const timers = [];
     const listeners = new Map();
     let readyAt = 0;
-    let attachmentsNode = {};
-    x.swapMediaInX = (...files) => {
-      x.media = files;
-      attachmentsNode = {};
+    const attachmentsNode = {};
+    const removeButtons = new Map();
+    const removeButtonFor = (file) => {
+      if (!removeButtons.has(file)) {
+        removeButtons.set(file, {
+          click() { if (x.options.removable) x.media = x.media.filter((item) => item !== file); }
+        });
+      }
+      return removeButtons.get(file);
     };
     const later = (fn, ms = 0) => {
       const timer = { at: x.now + ms, fn };
@@ -310,6 +315,7 @@ function runScript(relPath, sandbox) {
         x.media.push(...this.files);
         readyAt = x.now + x.options.uploadMs;
         if (rejectAfterMs) later(() => { x.media = []; }, rejectAfterMs);
+        if (redrawAfterMs) later(() => removeButtons.clear(), redrawAfterMs);
       }
     };
     const postButton = {
@@ -327,7 +333,6 @@ function runScript(relPath, sandbox) {
         }, x.options.confirmMs);
       }
     };
-    const removeButton = { click() { if (x.options.removable) x.media.shift(); } };
 
     const windowObj = {
       location: { hostname: 'x.com', pathname: '/home' },
@@ -344,11 +349,11 @@ function runScript(relPath, sandbox) {
           if (sel.includes('fileInput')) return fileInput;
           if (sel.includes('attachments')) {
             if (x.media.length === 0) return null;
-            return sel.includes('Remove') ? removeButton : attachmentsNode;
+            return sel.includes('Remove') ? removeButtonFor(x.media[0]) : attachmentsNode;
           }
           return sel.includes('tweetButtonInline') ? postButton : null;
         },
-        querySelectorAll: () => [],
+        querySelectorAll: (sel) => (sel.includes('Remove') ? x.media.map(removeButtonFor) : []),
         documentElement: { classList: { add() {}, remove() {} } }
       },
       DataTransfer: class {
@@ -461,12 +466,38 @@ function runScript(relPath, sandbox) {
   for (const files of [[video], []]) {
     const swappedInX = openFakeX({ uploadMs: 400000 });
     await swappedInX.publish({ text: 'Swapped in Standard mode', files: [video] });
-    swappedInX.swapMediaInX(nativeGif);
+    swappedInX.media = [nativeGif];
     swappedInX.now += 400000;
     assert.match((await swappedInX.publish({ text: 'Swapped in Standard mode', files })).error, /Reload/);
     assert.equal(swappedInX.posts.length, 0);
     assert.deepEqual(swappedInX.media, [nativeGif], 'Twitta must not remove media that it did not add');
   }
+
+  const secondPhoto = { name: 'second.png', type: 'image/png' };
+  for (const files of [[photo, secondPhoto], [video], []]) {
+    const partSwapped = openFakeX({ uploadMs: 400000 });
+    await partSwapped.publish({ text: 'One of two swapped', files: [photo, secondPhoto] });
+    partSwapped.media = [photo, nativeGif];
+    partSwapped.now += 400000;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.match((await partSwapped.publish({ text: 'One of two swapped', files })).error || '', /Reload/);
+      assert.equal(partSwapped.posts.length, 0, 'A file the user swapped in X must not post for Twitta');
+      assert.deepEqual(partSwapped.media, [photo, nativeGif], 'Twitta must keep the file that the user added in X');
+    }
+  }
+
+  const oneLeft = openFakeX({ uploadMs: 400000 });
+  await oneLeft.publish({ text: 'One of two removed', files: [photo, secondPhoto] });
+  oneLeft.media = [photo];
+  oneLeft.now += 400000;
+  assert.match((await oneLeft.publish({ text: 'One of two removed', files: [photo, secondPhoto] })).error || '', /Reload/);
+  assert.equal(oneLeft.posts.length, 0, 'A post must never go out with only part of its media');
+
+  const pair = openFakeX({ uploadMs: 100000, redrawAfterMs: 3000 });
+  assert.equal((await pair.publish({ text: 'Two photos', files: [photo, secondPhoto] })).ok, false);
+  assert.equal((await pair.publish({ text: 'Two photos', files: [photo, secondPhoto] })).ok, true);
+  assert.equal(pair.attachCalls, 1);
+  assert.deepEqual(pair.posts[0].media, [photo, secondPhoto]);
 
   const mixed = openFakeX();
   mixed.media = [nativeGif];

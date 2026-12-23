@@ -2,10 +2,11 @@
   'use strict';
 
   const ATTACHMENTS = '[data-testid="attachments"]';
+  const REMOVE_MEDIA = `${ATTACHMENTS} [aria-label="Remove media"]`;
   const X_TEXT_LIMIT = 280;
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   let filesLeftInX = [];
-  let attachmentsFromTwitta = null;
+  let mediaFromTwitta = [];
   let textAcceptedByX = null;
   let isPosting = false;
 
@@ -226,7 +227,7 @@
   // After a failed post, X's composer still holds the files that Twitta attached
   async function clearFilesLeftInX() {
     for (let i = 0; i < filesLeftInX.length; i += 1) {
-      document.querySelector(`${ATTACHMENTS} [aria-label="Remove media"]`)?.click();
+      document.querySelector(REMOVE_MEDIA)?.click();
       await delay(150);
     }
     if (document.querySelector(ATTACHMENTS)) return false;
@@ -246,9 +247,10 @@
     filesLeftInX = files;
     fileInput.dispatchEvent(new Event('change', { bubbles: true }));
 
-    attachmentsFromTwitta = await waitForSelector(ATTACHMENTS, 10000);
+    const attachments = await waitForSelector(ATTACHMENTS, 10000);
     await delay(250);
-    return Boolean(attachmentsFromTwitta);
+    mediaFromTwitta = attachments ? [...document.querySelectorAll(REMOVE_MEDIA)] : [];
+    return Boolean(attachments);
   }
 
   async function applyPollToX(poll) {
@@ -449,7 +451,9 @@
     }
 
     if (!document.querySelector(ATTACHMENTS)) filesLeftInX = [];
-    const isTwittaMedia = document.querySelector(ATTACHMENTS) === attachmentsFromTwitta;
+    const mediaInX = [...document.querySelectorAll(REMOVE_MEDIA)];
+    const isTwittaMedia =
+      mediaInX.length === filesLeftInX.length && mediaInX.every((item, i) => item === mediaFromTwitta[i]);
     const alreadyAttached =
       isTwittaMedia &&
       files.length > 0 &&
@@ -527,6 +531,7 @@
       hasVideo ? 300000 : hasMedia ? 60000 : 4500,
       files.length > 0
     );
+    if (files.length > 0) mediaFromTwitta = [...document.querySelectorAll(REMOVE_MEDIA)];
     if (!postButton) {
       let error = 'X kept its Post button off. Reload the page and try again. Your text was kept.';
       if (files.length > 0 && !document.querySelector(ATTACHMENTS)) {
