@@ -334,7 +334,39 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
   assert.equal(loaded.sprintMinutes, 15);
 }
 
-// 7. Quote card text fitting (fake canvas: every character is half the font size wide)
+// 7. Pattern backgrounds: self-contained tiles, and shade dark enough for white Zen text at the lowest dim
+{
+  const windowObj = { localStorage: { getItem: () => null, setItem: () => {} }, addEventListener: () => {} };
+  runScriptInSandbox('src/storage.js', { window: windowObj, URL, console });
+  const patterns = windowObj.XWriterStorage.DEFAULT_WALLPAPERS.filter((wp) => wp.type === 'pattern');
+  assert.equal(patterns.length, 8);
+  assert.equal(new Set(windowObj.XWriterStorage.DEFAULT_WALLPAPERS.map((wp) => wp.id)).size, 12);
+
+  const zenShade = Number(
+    fs
+      .readFileSync(path.join(ROOT, 'src/writer.css'), 'utf8')
+      .match(/is-zen \.stage\.is-pattern \.wallpaper-scrim \{\s*background: rgba\(var\(--shade\), calc\(var\(--dim, 0\.28\) \* 0\.4 \+ ([\d.]+)\)\)/)[1]
+  );
+  const luminance = (rgb) =>
+    rgb
+      .map((c) => c / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+
+  for (const wp of patterns) {
+    assert.ok(wp.id.startsWith('pattern-'));
+    const svg = decodeURIComponent(wp.tileUrl.replace('data:image/svg+xml,', ''));
+    assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
+    assert.doesNotMatch(svg.replace('http://www.w3.org/2000/svg', ''), /https?:|<script|undefined|NaN/);
+
+    const base = wp.base.match(/[0-9a-f]{2}/g).map((hex) => parseInt(hex, 16));
+    const shade = wp.shade.split(',').map(Number);
+    const behindText = base.map((c, i) => c * (1 - zenShade) + shade[i] * zenShade);
+    assert.ok(1.05 / (luminance(behindText) + 0.05) >= 4.5, `White Zen text is too faint on ${wp.name}`);
+  }
+}
+
+// 8. Quote card text fitting (fake canvas: every character is half the font size wide)
 {
   const windowObj = {};
   runScriptInSandbox('src/quote-card.js', { window: windowObj, Intl, console });
@@ -369,9 +401,34 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
   assert.ok(huge.lines.at(-1).endsWith('…'));
 
   await assert.rejects(() => card.renderQuoteCard({ text: '   ' }), /Write something first/);
+
+  const fills = [];
+  const gradient = { addColorStop() {} };
+  const canvasCtx = new Proxy(
+    {
+      measureText: ctx.measureText,
+      createLinearGradient: () => gradient,
+      createRadialGradient: () => gradient,
+      createPattern: (tile, repeat) => ({ tile: tile.src, repeat }),
+      fillRect() {
+        fills.push(this.fillStyle);
+      }
+    },
+    { get: (target, key) => (key in target ? target[key] : () => {}) }
+  );
+  const patternWindow = {};
+  runScriptInSandbox('src/quote-card.js', {
+    window: patternWindow, Intl, console,
+    document: { createElement: () => ({ getContext: () => canvasCtx, toBlob: (done) => done({}) }) },
+    Image: class { async decode() {} },
+    createImageBitmap: async () => assert.fail('createImageBitmap rejects SVG tiles')
+  });
+  const tiled = await patternWindow.XWriterQuoteCard.renderQuoteCard({ text: 'Hi', wallpaperUrl: 'data:tile', isPattern: true });
+  assert.equal(tiled.backgroundMissing, false);
+  assert.ok(fills.some((fill) => fill.tile === 'data:tile' && fill.repeat === 'repeat'), 'A pattern must tile across the card');
 }
 
-// 8. Sound controller: silent until needed, waits for a gesture, releases the context
+// 9. Sound controller: silent until needed, waits for a gesture, releases the context
 {
   const contexts = [];
   const param = () => ({
@@ -432,29 +489,38 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
   assert.equal(contexts.length, 1, 'A destroyed controller must stay silent');
 }
 
-// 9. Zen, Escape, mute, and sprint in the real ui.js, with two tabs on one store and a stub DOM
+// 10. Zen, Escape, mute, and sprint in the real ui.js, with two tabs on one store and a stub DOM
 {
   const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
   const db = {};
   const storageListeners = new Set();
+  let failingReads = 0;
+  let heldReads = null;
+  let heldKey = 'xWriterStateV1';
+  let writeFromOtherTab = null;
 
   function openTab() {
     const rootClasses = new Set();
     const makeElement = () => {
       const handlers = {};
       const children = {};
+      const classes = new Set();
       const el = {
         handlers,
         innerHTML: '',
         value: '',
         style: { setProperty() {} },
         dataset: {},
-        classList: { add() {}, remove() {}, toggle() {}, replace() {} },
+        classList: {
+          add() {}, remove() {}, replace() {},
+          toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+          contains: (name) => classes.has(name)
+        },
         addEventListener: (type, fn) => (handlers[type] ??= []).push(fn),
         removeEventListener: (type, fn) => {
           handlers[type] = (handlers[type] || []).filter((f) => f !== fn);
         },
-        querySelector: (sel) => (/composer-input|sprint-label/.test(sel) ? (children[sel] ??= makeElement()) : null),
+        querySelector: (sel) => (/composer-input|sprint-label|wallpaper-bg|role="stage"|^button$|^span$/.test(sel) ? (children[sel] ??= makeElement()) : null),
         querySelectorAll: () => [],
         attachShadow: () => (el.shadowRoot = makeElement()),
         setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, insertAdjacentElement() {},
@@ -473,26 +539,50 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
         elements.push(el);
         return el;
       },
-      documentElement: { classList: { contains: (name) => rootClasses.has(name) } }
+      readyState: 'complete',
+      contains: () => true,
+      getElementById: () => null,
+      body: makeElement(),
+      documentElement: {
+        classList: {
+          contains: (name) => rootClasses.has(name),
+          add: (name) => rootClasses.add(name),
+          remove: (name) => rootClasses.delete(name)
+        }
+      }
     };
     const chromeObj = {
       runtime: { getURL: (rel) => rel },
       storage: {
         local: {
-          get: (keys, cb) => cb(structuredClone(Object.fromEntries(keys.map((k) => [k, db[k]])))),
-          set: (obj, cb) => {
+          get: (keys, cb) => {
+            if (failingReads > 0 && keys.includes('xWriterStateV1')) {
+              failingReads -= 1;
+              chromeObj.runtime.lastError = { message: 'Storage is busy' };
+              cb();
+              delete chromeObj.runtime.lastError;
+              return;
+            }
+            const snapshot = structuredClone(Object.fromEntries(keys.map((k) => [k, db[k]])));
+            if (heldReads && keys.includes(heldKey)) heldReads.push(() => cb(snapshot));
+            else cb(snapshot);
+          },
+          set: (writeFromOtherTab = (obj, cb) => {
             Object.assign(db, structuredClone(obj));
             cb();
             const changes = Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, { newValue: structuredClone(v) }]));
             for (const fn of [...storageListeners]) fn(changes, 'local');
-          }
+          })
         },
         onChanged: { addListener: (fn) => storageListeners.add(fn), removeListener: (fn) => storageListeners.delete(fn) }
       }
     };
     const sandbox = {
       window: windowObj, document: documentObj, chrome: chromeObj, navigator: { platform: 'MacIntel' },
-      URL, console, setTimeout, clearTimeout, setInterval, clearInterval
+      URL, console, clearTimeout, clearInterval,
+      setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+      setInterval: (fn, ms) => setInterval(fn, ms).unref(),
+      fetch: async () => ({ ok: true, text: async () => '' })
     };
     for (const rel of ['src/storage.js', 'src/icons.js', 'src/ui.js']) runScriptInSandbox(rel, sandbox);
     const storage = windowObj.XWriterStorage;
@@ -515,6 +605,27 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
         app.destroy();
       };
     };
+    tab.boot = (handle = null) => {
+      windowObj.location = { pathname: '/home' };
+      windowObj.XWriterBridge = {
+        isOnXHost: () => true,
+        isHomePath: () => true,
+        isLoggedInOnX: () => true,
+        cleanupNativeLayer() {},
+        detectLoggedInHandle: () => handle,
+        scrapeOwnPostsFromDOM: () => []
+      };
+      const { createWriterApp } = windowObj.XWriterUI;
+      windowObj.XWriterUI.createWriterApp = (options) => {
+        const app = createWriterApp(options);
+        shadow = options.mountNode.shadowRoot;
+        return app;
+      };
+      runScriptInSandbox('src/content.js', sandbox);
+    };
+    tab.pageEvent = (type, detail) => Promise.all(windowObj.handlers[type].map((fn) => fn({ detail })));
+    tab.isWriterOpen = () => shadow !== null;
+    tab.returnPill = () => elements.find((el) => el.id === 'x-writer-return-host')?.shadowRoot;
     tab.find = (sel) => shadow.querySelector(sel);
     tab.innerKey = (key) => {
       for (const fn of shadow.handlers.keydown) {
@@ -580,8 +691,110 @@ for (const rel of ['src/page-bridge.js', 'src/storage.js', 'src/media-store.js',
   await tick(650);
   assert.match(idle.find('[data-role="sprint-label"]').textContent || '', /^1[45]:\d\d$/, 'The countdown must keep running');
 
+  const stage = () => idle.find('[data-role="stage"]').classList.contains('is-pattern');
+  const background = () => idle.find('[data-role="wallpaper-bg"]').style.backgroundImage;
+  idle.click('select-wallpaper', { wallpaper: 'pattern-dots' });
+  await tick();
+  assert.equal(saved().wallpaperId, 'pattern-dots');
+  assert.ok(stage() && background().startsWith('url("data:image/svg+xml,'));
+  idle.click('select-wallpaper', { wallpaper: 'sunlit-study' });
+  await tick();
+  assert.equal(stage(), false, 'A painted scene must not keep the tiled layout');
+  assert.match(background(), /sunlit-study\.jpg/);
+
   idle.unmount();
   writing.unmount();
+
+  // 11. A failed read at startup must never replace saved drafts with an empty state
+  const until = async (check) => {
+    for (let i = 0; i < 400 && !check(); i += 1) await tick(10);
+    return Boolean(check());
+  };
+  const drafts = [{ id: 'draft-1', text: 'three weeks of notes', updatedAt: '2026-12-01T10:00:00Z' }];
+  const seed = () => {
+    db.xWriterStateV1 = { ...saved(), mode: 'writer', drafts: structuredClone(drafts), composerScratch: 'half a thought' };
+  };
+
+  seed();
+  failingReads = 1;
+  const recovering = openTab();
+  recovering.boot();
+  assert.ok(await until(recovering.isWriterOpen), 'One failed read must not keep Twitta closed');
+  recovering.type('new words');
+  await tick(450);
+  assert.deepEqual(saved().drafts, drafts, 'Typing after a failed first read must keep saved drafts');
+  assert.equal(saved().composerScratch, 'new words');
+
+  seed();
+  const before = structuredClone(saved());
+  failingReads = Infinity;
+  const blocked = openTab();
+  blocked.boot();
+  assert.ok(await until(blocked.returnPill), 'When drafts cannot load, X stays usable with the Twitta button');
+  const press = () => Promise.all(blocked.returnPill().querySelector('button').handlers.click.map((fn) => fn()));
+  await press();
+  assert.equal(blocked.isWriterOpen(), false, 'Twitta must not open on an empty state');
+  assert.match(blocked.returnPill().querySelector('span').textContent, /try again/i);
+  assert.deepEqual(saved(), before, 'Nothing may be saved before the saved state loads');
+
+  failingReads = 0;
+  await press();
+  assert.ok(await until(blocked.isWriterOpen), 'The Twitta button must retry the load');
+  blocked.type('safe again');
+  await tick(450);
+  assert.deepEqual(saved().drafts, drafts);
+  assert.equal(saved().composerScratch, 'safe again');
+
+  const saveFromOtherTab = async (id) => {
+    const next = { ...structuredClone(saved()), drafts: [{ ...drafts[0], id, text: `saved in another tab: ${id}` }] };
+    await new Promise((resolve) => writeFromOtherTab({ xWriterStateV1: next }, resolve));
+  };
+
+  seed();
+  heldReads = [];
+  const slow = openTab();
+  slow.boot();
+  assert.ok(await until(() => heldReads.length > 0));
+  await saveFromOtherTab('during-read');
+  const lateReads = heldReads;
+  heldReads = null;
+  for (const deliver of lateReads) deliver();
+  assert.ok(await until(slow.isWriterOpen));
+  await tick(50);
+  slow.type('typed after a slow read');
+  await tick(450);
+  assert.equal(saved().drafts[0].id, 'during-read', 'A slow first read must not undo a save from another tab');
+
+  seed();
+  heldReads = [];
+  heldKey = 'xWriterCustomWallpaperV1';
+  const slowWallpaper = openTab();
+  slowWallpaper.boot('demo');
+  assert.ok(await until(() => heldReads.length > 0));
+  await slowWallpaper.pageEvent('x-writer:tweet-created', {
+    id: '99', text: 'posted while the wallpaper loads', screenName: 'demo', createdAt: '2026-12-02T10:00:00Z'
+  });
+  assert.ok(saved().posts.some((post) => post.id === '99'));
+  const lateWallpapers = heldReads;
+  heldReads = null;
+  for (const deliver of lateWallpapers) deliver();
+  assert.ok(await until(slowWallpaper.isWriterOpen));
+  slowWallpaper.type('typed after a slow wallpaper');
+  await tick(450);
+  assert.ok(saved().posts.some((post) => post.id === '99'), 'A slow wallpaper read must not undo a post this tab saved');
+  assert.deepEqual(saved().drafts, drafts);
+
+  seed();
+  failingReads = Infinity;
+  const waiting = openTab();
+  waiting.boot();
+  assert.ok(await until(waiting.returnPill));
+  await saveFromOtherTab('while-blocked');
+  assert.ok(await until(waiting.isWriterOpen), 'A save from another tab carries the full state, so Twitta can open');
+  failingReads = 0;
+  waiting.type('typed after the other tab saved');
+  await tick(450);
+  assert.equal(saved().drafts[0].id, 'while-blocked');
 }
 
-console.log('ALL TESTS PASSED (9 suites)');
+console.log('ALL TESTS PASSED (11 suites)');

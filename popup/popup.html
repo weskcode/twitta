@@ -91,6 +91,21 @@
       color: #ffffff;
       background: #222226;
     }
+    .pattern-list {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 5px;
+      margin: -8px 0 14px;
+    }
+    .pattern-btn {
+      aspect-ratio: 1;
+      border-radius: 7px;
+      border: 1px solid #3f3f46;
+    }
+    .pattern-btn.is-active {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 1px #ffffff;
+    }
     .theme-list {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -178,6 +193,7 @@
 
   <div class="section-label">Scene</div>
   <div class="scene-list" id="scene-list"></div>
+  <div class="pattern-list" id="pattern-list"></div>
 
   <div class="section-label">Ambient</div>
   <div class="ambient-row" id="ambient-row"></div>

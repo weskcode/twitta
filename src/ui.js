@@ -414,12 +414,13 @@
           ? customImageUrl()
           : preset?.assetPath
             ? storage.resolveAssetUrl(preset.assetPath)
-            : null;
+            : preset?.tileUrl || null;
         const theme = storage.DEFAULT_THEMES.find((t) => t.id === state.themeId);
         const { blob, truncated, backgroundMissing } = await window.XWriterQuoteCard.renderQuoteCard({
           text,
           handle,
           wallpaperUrl,
+          isPattern: preset?.type === 'pattern',
           videoFrame,
           isLightTheme: theme?.mode === 'light',
           fontFamily: state.fontFamily || 'editorial'
@@ -436,12 +437,24 @@
       }
     }
 
+    function wallpaperCss(wp) {
+      return wp.type === 'pattern' ? `url("${wp.tileUrl}"), ${wp.fallbackGradient}` : wp.fallbackGradient;
+    }
+
     function applyWallpaperBackground() {
       const bgEl = shadow.querySelector('[data-role="wallpaper-bg"]');
       const stageEl = shadow.querySelector('[data-role="stage"]');
       if (!bgEl || !stageEl) return;
 
       const sceneId = currentSceneId();
+      const pattern = storage.DEFAULT_WALLPAPERS.find((w) => w.id === sceneId && w.type === 'pattern');
+      stageEl.classList.toggle('is-pattern', Boolean(pattern));
+      if (pattern) {
+        stageEl.style.setProperty('--tile-w', `${pattern.tile[0]}px`);
+        stageEl.style.setProperty('--tile-h', `${pattern.tile[1]}px`);
+        stageEl.style.setProperty('--shade', pattern.shade);
+      }
+
       const usingCustomVideo =
         sceneId === 'custom' && customMedia && customMedia.kind === 'video' && customMedia.url;
 
@@ -477,7 +490,7 @@
         const resolvedUrl = storage.resolveAssetUrl(preset.assetPath).replace(/"/g, '\\"');
         bgEl.style.backgroundImage = `url("${resolvedUrl}"), ${preset.fallbackGradient}`;
       } else {
-        bgEl.style.backgroundImage = preset.fallbackGradient;
+        bgEl.style.backgroundImage = wallpaperCss(preset);
       }
     }
 
@@ -1533,7 +1546,8 @@
             const url = storage.resolveAssetUrl(wp.assetPath).replace(/"/g, '\\"');
             thumb.style.backgroundImage = `url("${url}"), ${wp.fallbackGradient}`;
           } else {
-            thumb.style.backgroundImage = wp.fallbackGradient;
+            thumb.style.backgroundImage = wallpaperCss(wp);
+            if (wp.type === 'pattern') thumb.style.backgroundSize = `${wp.tile[0] / 2}px auto, cover`;
           }
         }
       }

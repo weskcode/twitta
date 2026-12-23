@@ -346,9 +346,11 @@ function runScript(relPath, sandbox) {
   assert.equal(resolveEffect('auto', 'rainy-veranda'), 'rain-fireflies');
   assert.equal(resolveEffect('auto', 'minimal-night'), 'stars');
   assert.equal(resolveEffect('off', 'rainy-midnight'), 'off');
+  assert.equal(resolveEffect('auto', 'pattern-waves'), 'off', 'Patterns stay still unless an effect is chosen');
+  assert.equal(resolveEffect('snow', 'pattern-waves'), 'snow');
 
   const modes = ['auto', 'rain', 'dust', 'fireflies', 'snow', 'stars', 'off'];
-  const scenes = ['rainy-midnight', 'sunlit-study', 'rainy-veranda', 'minimal-night', 'custom'];
+  const scenes = ['rainy-midnight', 'sunlit-study', 'rainy-veranda', 'minimal-night', 'pattern-waves', 'custom'];
 
   assert.equal(resolveEffect('snow', 'rainy-midnight'), 'snow');
   assert.equal(resolveEffect('stars', 'rainy-midnight'), 'stars');
